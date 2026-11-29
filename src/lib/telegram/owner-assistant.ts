@@ -16,7 +16,8 @@ import { setCombinedBalance } from '@/lib/services/combined-balance';
 import { applySpecReplacement } from './spec-swap';
 import { strictProductMatch } from './product-match';
 import { matchLinesWithAi } from './stock-ai';
-import { looseUnitConflict } from './variant-guard';
+import { exactNameProduct, looseUnitConflict, voucherVariant } from './variant-guard';
+import { handleNewProductList, isNewProductList } from './owner-new-items';
 import { brandKnown, catalogTokens, isStarterPack, parseNewProductSpec, parsePriceReply, type NewProductSpec, type PendingPrice, type PriceReply } from './new-product';
 import { parseUpdateList, type UpdateItem, type UpdateKind, type UpdateList } from './stock-list';
 import { resolveInventoryProduct } from './inventory';
@@ -1917,6 +1918,10 @@ async function applyOwnerUpdateList(chatId: bigint, ownerId: number, rowId: stri
     const hasDay = /\d\s*hari\b/i.test(item.label);
     const label = hasDay ? item.label.replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb)\b/gi, ' ').replace(/(^|\s)\d+(?:[.,]\d+)?(?=\s|$)(?!\s*hari)/gi, ' ').replace(/\s+/g, ' ').trim() : item.label;
     const inGroup = item.group ? searchable.filter(product => normalizeGroup(product.categoryName).includes(normalizeGroup(item.group!))) : [];
+    // Nama persis sama menang; lalu varian voucher (provider dan hari sama) dibedakan lewat GB.
+    const variant = exactNameProduct(item.label, catalog) ?? voucherVariant(item.label, catalog);
+    if (variant) { want(variant.id, item); continue; }
+    if (variant === null) { unclear.push(`${item.label} (${shown(item)}) — ada beberapa varian; tulis GB-nya persis seperti nama barang di katalog.`); continue; }
     // Penulisan yang pernah dipilih owner (alias disetujui) langsung dikenali.
     const aliasIds = [...new Set(aliasRows.filter(row => row.queryKey === catalogQueryKey(item.label) && row.productId !== null && byId.has(row.productId)).map(row => row.productId!))];
     if (aliasIds.length === 1) { want(aliasIds[0], item); continue; }
@@ -2098,6 +2103,8 @@ export async function handleOwnerMessage(message: OwnerMessage, ownerId: number)
   try {
     if (/^(?:(?:tolong\s+)?batal(?:kan)?\s+(?:yang\s+)?(?:tadi|terakhir|barusan)|undo|kembalikan\s+(?:yang\s+)?(?:tadi|terakhir|barusan))\s*[.!]*$/i.test(text)) return undoLastChange(chatId, ownerId);
     if (isCombinedBalanceQuestion(text)) return sendTelegramMessage(chatId, await showCombinedBalance());
+    // "Barang baru:" satu barang per baris dibuat langsung, tanpa AI, supaya nama dan GB-nya persis.
+    if (isNewProductList(text)) return await handleNewProductList(chatId, ownerId, text);
     // Hanya pelengkap: bila gagal, pesan tetap diproses asisten seperti biasa.
     if (await answerOwnerPhotoSearch(chatId, text).catch(() => false)) return;
     const { rowId, state } = await getOwnerChatState(chatId, ownerId);

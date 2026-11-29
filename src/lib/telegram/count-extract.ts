@@ -7,7 +7,7 @@ import { getCatalog } from './owner-assistant';
 import { resolveInventoryProduct } from './inventory';
 import { dedupeCounts, INJECT_WORD, soldFromCounts, type CountMessage, type CountProduct } from './group-count';
 import type { InjectLine } from './inject';
-import { looseUnitConflict } from './variant-guard';
+import { exactNameProduct, looseUnitConflict, voucherVariant } from './variant-guard';
 import type { StockListItem } from './stock-list';
 import type { RecapEntry, RecapExtraction, RecapInventoryExtraction } from './recap';
 
@@ -24,6 +24,13 @@ export async function resolveCountItems(count: CountMessage): Promise<{ counts: 
   const toCountProduct = (product: (typeof catalog)[number]): CountProduct => ({ id: product.id, name: product.name, stock: product.stock, sellPrice: product.sellPrice, validity: product.validity, quota: product.quota });
 
   const counts = count.items.map(item => {
+    // Nama persis sama menang; lalu varian voucher dibedakan lewat GB. Sisanya memakai alias dan pencocokan biasa.
+    const candidates = searchable.map(product => ({ id: product.id, name: product.name, quota: byId.get(product.id)?.quota ?? null }));
+    const variant = exactNameProduct(item.label, candidates) ?? voucherVariant(item.label, candidates);
+    if (variant !== undefined) {
+      const chosen = variant === null ? null : byId.get(variant.id) ?? null;
+      return { item, product: chosen ? toCountProduct(chosen) : null };
+    }
     // Penulisan yang pernah dipilih owner (alias disetujui) langsung dikenali.
     const aliasIds = [...new Set(aliasRows.filter(row => row.queryKey === catalogQueryKey(item.label) && row.productId !== null && byId.has(row.productId)).map(row => row.productId!))];
     let productId: number | null = aliasIds.length === 1 ? aliasIds[0] : null;

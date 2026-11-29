@@ -252,3 +252,9 @@ Siapkan dulu: 1 akun karyawan, 1 akun owner, catat **stok** dan **saldo** sebelu
 - [ ] Laporan tanpa baris Admin -> admin = sisa uang; grup tidak menampilkan angkanya, owner melihat "dihitung dari sisa uang".
 - [ ] Uang kurang walau tanpa Admin -> tetap tampil kurang, admin 0.
 - [ ] `Admin: 82000` = Rp 82.000; `Admin 82` terbaca; `Uang keluar: 1190` dengan Total ditulis penuh ditanyakan.
+
+## X. Barang baru sekaligus dan voucher beda GB
+- [ ] Chat owner: `Barang baru:` lalu satu barang per baris (`nama : modal … jual … stok …`) -> semua tersimpan; yang sudah ada dilewati.
+- [ ] Telkomsel 5GB dan 7GB 5 hari sama-sama terhitung terpisah di laporan karyawan.
+- [ ] `Update harga` pada `Telkomsel 5GB 5 hari` hanya mengubah varian itu.
+- [ ] Baris rokok batangan (`BATANGAN SRY`, `BATANGAN PRG`) terhitung terpisah dari yang bungkus.
