@@ -14,11 +14,15 @@ export type CountMessage = {
   expense: CountMoney | null;
   /** Kejadian uang di luar stok: uang masuk (bayar utang, HP laku), uang keluar (belanja), bon; masing-masing dengan keterangan. */
   events: CashEvent[];
+  /** Baris inject yang diselipkan di laporan stok; harus dikirim terpisah. */
+  injectLines?: string[];
 };
 export type CashEvent = { kind: 'in' | 'out' | 'bon'; money: CountMoney; note: string };
 
 // Satu kejadian per baris, boleh diulang: "Uang masuk: 500 bayar utang pak Budi", "Uang keluar: 1190 belanja", "Bon: 200 bu Sari".
-const EVENT_LINE = /^(uang\s+masuk|pemasukan|uang\s+keluar|pengeluaran|biaya|belanja|bon|kasbon|piutang)\s*[:=]\s*(.+)$/i;
+// Titik dua boleh tidak ditulis asalkan langsung diikuti angka ("Admin 82").
+const SEPARATOR = String.raw`(?:\s*[:=]\s*|\s+(?=(?:rp\.?\s*)?\d))`;
+const EVENT_LINE = new RegExp(String.raw`^(uang\s+masuk|pemasukan|uang\s+keluar|pengeluaran|biaya|belanja|bon|kasbon|piutang)` + SEPARATOR + '(.+)$', 'i');
 // Pilihan pertama: bentuk gabungan "6 juta 500" / "6jt 500rb"; sesudah itu satu angka biasa.
 const AMOUNT_NOTE = /^\s*((?:rp\.?\s*)?\d+\s*(?:jt|juta)\s*(?:\d{1,3}(?:[.,]\d{3})+|\d+\s*(?:rb|ribu|k)|\d{3,})(?![\p{L}\d])|(?:rp\.?\s*)?\d[\d.,]*\s*(?:rb|ribu|k|jt|juta)?)(?![\p{L}\d])\s*(.*)$/iu;
 const COMPOUND = /^\s*(?:rp\.?\s*)?(\d+)\s*(?:jt|juta)\s*(\d{1,3}(?:[.,]\d{3})+|\d+)\s*(rb|ribu|k)?\s*$/i;
@@ -30,7 +34,11 @@ function eventKind(word: string): CashEvent['kind'] {
 
 const HEADER = /^(?:tolong\s+)?(?:update|updet|apdet)\s+(?:stok|stock)(?:\s+(?:akhir|fisik|sekarang|terbaru|shift|tutup|pagi|siang|sore|malam|begadang|bergadang|dini|buka|awal|mulai|serah|terima))*\s*[:.,-]*\s*/i;
 // "Modal" yang ditulis karyawan berarti uang gabungan saldo + cash, sama seperti "Total".
-const FINANCE_LINE = /^(admin|total(?:\s+(?:saldo|kas|uang|akhir))*|modal(?:\s+(?:awal|akhir|saldo|kas|uang))*|saldo(?:\s+(?:total|akhir))*|kas)\s*[:=]\s*(.+)$/i;
+const FINANCE_NAME = String.raw`(admin|total(?:\s+(?:saldo|kas|uang|akhir))*|modal(?:\s+(?:awal|akhir|saldo|kas|uang))*|saldo(?:\s+(?:total|akhir))*|kas)`;
+const FINANCE_LINE = new RegExp('^' + FINANCE_NAME + SEPARATOR + '(.+)$', 'i');
+// Isian template yang dibiarkan kosong ("Admin:") bukan barang.
+const FINANCE_EMPTY = new RegExp('^(?:' + FINANCE_NAME + String.raw`|uang\s+masuk|uang\s+keluar|pengeluaran|bon)\s*[:=]\s*$`, 'i');
+export const INJECT_WORD = /\binje(?:ct|k|ck)[a-z]*/i;
 
 // Kop bisa menyebut pagi/buka (membuka shift) atau sore/tutup/akhir (menutup shift); tanpa penanda ditentukan dari keadaan shift.
 export function countMode(text: string): 'open' | 'close' | null {
@@ -40,7 +48,7 @@ export function countMode(text: string): 'open' | 'close' | null {
   if (/\b(?:buka|awal|mulai)\b/i.test(header)) return 'open';
   if (/\b(?:tutup|akhir)\b/i.test(header)) return 'close';
   // Admin atau Uang keluar yang sudah terisi hanya ada pada laporan penutup shift.
-  if (text.split(/\r?\n/).some(line => /^\s*(?:admin|uang\s+keluar|pengeluaran)\s*[:=]\s*\d/i.test(line))) return 'close';
+  if (text.split(/\r?\n/).some(line => /^\s*(?:admin|uang\s+keluar|pengeluaran)(?:\s*[:=]\s*|\s+)(?:rp\.?\s*)?\d/i.test(line))) return 'close';
   return null;
 }
 
@@ -99,7 +107,7 @@ export function parseCountMessage(text: string, openingBalance: number | null = 
   const rest = lines[0].replace(HEADER, '').trim();
   const body = rest ? [rest, ...lines.slice(1)] : lines.slice(1);
   const money: Partial<Record<'admin' | 'total' | 'expense', CountMoney>> = {};
-  const stockLines: string[] = [], events: CashEvent[] = [];
+  const stockLines: string[] = [], events: CashEvent[] = [], injectLines: string[] = [];
   for (const line of body) {
     const event = EVENT_LINE.exec(line);
     if (event) {
@@ -108,25 +116,32 @@ export function parseCountMessage(text: string, openingBalance: number | null = 
       events.push({ kind, money: interpretMoney(parts ? parts[1] : event[2], 'expense'), note: (parts?.[2] ?? '').trim().slice(0, 80) });
       continue;
     }
+    if (FINANCE_EMPTY.test(line)) continue;
     const finance = FINANCE_LINE.exec(line);
-    if (!finance) { stockLines.push(line); continue; }
+    if (!finance) {
+      if (INJECT_WORD.test(line)) injectLines.push(line.slice(0, 120));
+      else stockLines.push(line);
+      continue;
+    }
     const key = /^admin/i.test(finance[1]) ? 'admin' : 'total';
     money[key] = interpretMoney(finance[2], key, key === 'total' ? openingBalance : null);
   }
-  // Gaya ribuan: bila Total ditulis dalam ribuan (37954 = 37,954 juta), Admin dan Uang keluar tanpa satuan ikut ribuan.
-  if (money.total?.assumedThousands) {
-    const admin = money.admin;
-    if (admin && admin.amount !== null && !admin.assumedThousands && !hasExplicitUnit(admin.raw)) money.admin = { raw: admin.raw, amount: admin.amount * 1000, assumedThousands: true };
-    for (const event of events) {
-      const entry = event.money;
-      if (entry.amount !== null && !entry.assumedThousands && !hasExplicitUnit(entry.raw)) event.money = { raw: entry.raw, amount: entry.amount * 1000, assumedThousands: true };
-    }
+  // Angka tanpa satuan 1.000-9.999 bisa berarti rupiah atau ribuan. Bila Total ditulis ribuan, berarti ribuan (1190 = 1.190.000);
+  // bila Total ditulis penuh, ditanyakan. Angka 10.000 ke atas selalu rupiah ("82000" = Rp82.000).
+  if (money.total && money.total.amount !== null) {
+    const thousandsStyle = money.total.assumedThousands;
+    const adjust = (entry: CountMoney): CountMoney => {
+      if (entry.amount === null || entry.assumedThousands || hasExplicitUnit(entry.raw) || entry.amount < 1000 || entry.amount >= 10_000) return entry;
+      return thousandsStyle ? { raw: entry.raw, amount: entry.amount * 1000, assumedThousands: true } : { raw: entry.raw, amount: null, assumedThousands: false };
+    };
+    if (money.admin) money.admin = adjust(money.admin);
+    for (const event of events) event.money = adjust(event.money);
   }
   const outs = events.filter(event => event.kind === 'out' && event.money.amount !== null);
   if (outs.length) money.expense = { raw: outs.map(event => event.money.raw).join(' + '), amount: outs.reduce((sum, event) => sum + event.money.amount!, 0), assumedThousands: outs.some(event => event.money.assumedThousands) };
   const stock = stockLines.length ? parseStockList(stockLines.join('\n'), { lenient: true, tolerant: true }) : null;
-  if (!stock && !money.admin && !money.total && !events.length) return null;
-  return { items: stock?.items ?? [], skipped: stock?.skipped ?? [], invalid: stock?.invalid ?? [], admin: money.admin ?? null, total: money.total ?? null, expense: money.expense ?? null, events };
+  if (!stock && !money.admin && !money.total && !events.length && !injectLines.length) return null;
+  return { items: stock?.items ?? [], skipped: stock?.skipped ?? [], invalid: stock?.invalid ?? [], admin: money.admin ?? null, total: money.total ?? null, expense: money.expense ?? null, events, ...(injectLines.length ? { injectLines } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -241,3 +241,14 @@ Siapkan dulu: 1 akun karyawan, 1 akun owner, catat **stok** dan **saldo** sebelu
 - [ ] Tipe yang tidak ada (`ada antigores a15 gak`, hanya punya A05) -> "belum ada, yang mirip", tidak mengaku cocok.
 - [ ] Barang tidak ada -> "Belum ada ... di katalog"; `ada barang ini gak` tanpa konteks -> bot bertanya barang yang mana.
 - [ ] Obrolan (`ada yang jaga malam gak`) -> bot diam.
+
+## W. Inject voucher saat shift dan admin otomatis
+- [ ] `Inject Axis 3 hari : 10` -> pratinjau; setelah Simpan stok bertambah, saldo seharusnya berkurang sebesar modal, tidak tercatat sebagai pengeluaran; owner diberi tahu.
+- [ ] `... bayar 68rb` memakai uang yang ditulis; beda lebih dari 10% dari modal ditandai untuk owner.
+- [ ] Tombol Simpan ditekan dua kali tidak menambah dua kali; inject yang sama diulang -> ada peringatan.
+- [ ] `Uang keluar: ... inject` setelah inject disimpan -> draf tertahan dan diminta menghapus baris itu.
+- [ ] Baris inject di dalam Update stok -> diminta dikirim terpisah, tidak terbaca sebagai stok atau penjualan.
+- [ ] Barang masuk atau inject disimpan sesudah draf dibuat -> Selesai ditolak, diminta kirim ulang Update stok; stok tidak dobel.
+- [ ] Laporan tanpa baris Admin -> admin = sisa uang; grup tidak menampilkan angkanya, owner melihat "dihitung dari sisa uang".
+- [ ] Uang kurang walau tanpa Admin -> tetap tampil kurang, admin 0.
+- [ ] `Admin: 82000` = Rp 82.000; `Admin 82` terbaca; `Uang keluar: 1190` dengan Total ditulis penuh ditanyakan.

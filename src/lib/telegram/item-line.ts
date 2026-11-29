@@ -126,7 +126,7 @@ export function parseItemSegments(raw: string): ParsedItemLine[] | null {
 // Sengaja lebih ketat daripada pembaca di dalam sesi agar obrolan biasa tidak membuka rekap.
 export function isLikelySaleNote(text: string): boolean {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (!lines.length || lines.length > 25) return false;
+  if (!lines.length || lines.length > 25 || /\binje(?:ct|k|ck)/i.test(text)) return false;
   return lines.every(line => {
     const items = parseItemSegments(line);
     return !!items && items.every(item => !item.ambiguity && (item.explicitUnit || (item.hasAttribute && PROVIDERS.test(item.label))));

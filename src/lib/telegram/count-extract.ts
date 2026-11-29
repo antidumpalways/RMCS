@@ -5,7 +5,8 @@ import { catalogQueryKey } from '@/lib/catalog-search';
 import { formatTelegramRupiah } from './core';
 import { getCatalog } from './owner-assistant';
 import { resolveInventoryProduct } from './inventory';
-import { dedupeCounts, soldFromCounts, type CountMessage, type CountProduct } from './group-count';
+import { dedupeCounts, INJECT_WORD, soldFromCounts, type CountMessage, type CountProduct } from './group-count';
+import type { InjectLine } from './inject';
 import { looseUnitConflict } from './variant-guard';
 import type { StockListItem } from './stock-list';
 import type { RecapEntry, RecapExtraction, RecapInventoryExtraction } from './recap';
@@ -47,7 +48,7 @@ export async function resolveCountItems(count: CountMessage): Promise<{ counts: 
   return { counts: deduped.counts, catalogProducts: catalog.map(toCountProduct), duplicateNotes: deduped.notes };
 }
 
-export async function extractCountMessage(count: CountMessage, labels: { closing: string | null; next: string | null } = { closing: null, next: null }): Promise<RecapExtraction> {
+export async function extractCountMessage(count: CountMessage, labels: { closing: string | null; next: string | null } = { closing: null, next: null }, injected: InjectLine[] = []): Promise<RecapExtraction> {
   const { counts, catalogProducts } = await resolveCountItems(count);
   const result = soldFromCounts(counts, catalogProducts);
   const inventoryLines: RecapInventoryExtraction[] = result.sold.map(line => ({
@@ -73,6 +74,15 @@ export async function extractCountMessage(count: CountMessage, labels: { closing
     if (event.kind !== 'out') cashEvents.push({ kind: event.kind, amount: String(event.money.amount), note: event.note });
     eventLines.push(`${title[event.kind]} ${formatTelegramRupiah(event.money.amount)}${event.note ? ' (' + event.note + ')' : ''}`);
   }
+  for (const line of count.injectLines ?? []) unresolved.push(`Inject tidak bisa ditulis di dalam laporan stok: “${line}”. Kirim terpisah “Inject nama barang : jumlah”, tekan Simpan, lalu kirim ulang Update stok.`);
+  const injectTotal = injected.reduce((sum, line) => sum + BigInt(line.cost), 0n);
+  for (const event of count.events) {
+    if (event.kind !== 'out' || !injected.length) continue;
+    const written = `Uang keluar ${event.money.raw}${event.note ? ' ' + event.note : ''}`;
+    if (INJECT_WORD.test(event.note)) unresolved.push(`“${written}” tidak perlu ditulis: inject yang sudah disimpan otomatis memotong saldo. Hapus baris itu lalu kirim ulang Update stok.`);
+    else if (event.money.amount !== null && (BigInt(event.money.amount) === injectTotal || injected.some(line => line.cost === String(event.money.amount)))) notes.push(`⚠️ ${written} sama nilainya dengan inject yang sudah disimpan. Kalau itu uang inject, hapus barisnya lalu kirim ulang.`);
+  }
+  if (injected.length) notes.push(`💉 Inject shift ini sudah dihitung: ${injected.map(line => `${line.name} +${line.qty}`).join(', ')} (saldo terpakai ${formatTelegramRupiah(injectTotal)}).`);
   if (readAs.length) notes.push(`Dibaca ribuan: ${readAs.join(', ')}.`);
   if (eventLines.length) notes.push(`Uang di luar stok (sudah dihitung): ${eventLines.join('; ')}.`);
   const soldTotal = result.sold.reduce((sum, line) => sum + line.price * BigInt(line.sold), 0n);
@@ -84,5 +94,8 @@ export async function extractCountMessage(count: CountMessage, labels: { closing
   if (count.invalid.length) notes.push(`Baris tidak terbaca: ${count.invalid.slice(0, 6).join('; ')}.`);
   notes.unshift(`Menutup shift${labels.closing ? ' ' + labels.closing : ''}; shift${labels.next ? ' ' + labels.next : ' berikutnya'} dimulai setelah Selesai. Hanya mau menyamakan stok? Batal, lalu kirim “Update stok buka”.`);
 
-  return { nextShiftLabel: labels.next, ...(labels.closing ? { shiftLabel: labels.closing } : {}), stockRaises: result.raised, replaceInventory: true, entries, inventoryLines, unresolved, notes, cashEvents };
+  // Stok sistem saat laporan dibaca: bila berubah sebelum Selesai (barang masuk/inject), laporan harus dihitung ulang.
+  const countSnapshot = counts.flatMap(entry => entry.product ? [{ productId: entry.product.id, stock: entry.product.stock }] : []);
+
+  return { countSnapshot, nextShiftLabel: labels.next, ...(labels.closing ? { shiftLabel: labels.closing } : {}), stockRaises: result.raised, replaceInventory: true, entries, inventoryLines, unresolved, notes, cashEvents };
 }

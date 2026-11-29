@@ -14,6 +14,7 @@ import { getCatalog, handleGroupAssistantMessage, handleOwnerCallback, handleOwn
 import { balanceExplanation, countMode, countShiftLabel, handoverLabels, differenceHints, isCountMessage, parseCountMessage, soldFromCounts, type CountMessage } from './group-count';
 import { applyMorningCount } from './morning-count';
 import { applyStockRaises } from './stock-raise';
+import { handleInjectCallback, handleInjectMessage, injectsSince, isInjectMessage } from './inject';
 import { handleOwnerPhoto, handleOwnerPhotoPick, isOwnerPhotoMessage } from './owner-photo';
 import { handleReceiptCallback, handleReceiptMessage, isReceiptMessage } from './stock-receipt';
 import { extractCountMessage } from './count-extract';
@@ -303,17 +304,25 @@ async function calculateBalanceCheck(db:BalanceReader,shiftStart:Date,openingBal
  const sales=reportedTotal('sale',recorded.sales,'Penjualan')+itemSales,fees=reportedTotal('service_fee',recorded.serviceFees,'Biaya admin/jasa'),expenses=reportedTotal('expense',recorded.expenses,'Pengeluaran');
  // Report totals are treated as whole-shift totals. A total that includes Web App records replaces that category's ledger total; max() prevents duplicate addition.
  const extraIn=(draft.cashEvents??[]).filter(event=>event.kind==='in').reduce((sum,event)=>sum+BigInt(event.amount),0n),bonTotal=(draft.cashEvents??[]).filter(event=>event.kind==='bon').reduce((sum,event)=>sum+BigInt(event.amount),0n);
- const movementDelta=sales+fees+recorded.debtPayments-expenses+recorded.adjustments+extraIn-bonTotal,expectedBalance=openingBalance+movementDelta,difference=actualBalance-expectedBalance;
+ const recordedDelta=sales+fees+recorded.debtPayments-expenses+recorded.adjustments+extraIn-bonTotal,gap=actualBalance-openingBalance-recordedDelta;
+ // Laporan hitung stok tanpa baris Admin: sisa uang sesudah penjualan barang dan catatan lain adalah admin.
+ const autoAdmin=!!draft.countNotes?.length&&!draft.entries.some(entry=>entry.category==='service_fee'),adminAuto=autoAdmin&&gap>0n?gap:0n;
+ const movementDelta=recordedDelta+adminAuto,expectedBalance=openingBalance+movementDelta,difference=actualBalance-expectedBalance;
  const status=difference===0n?'MATCH' as const:difference<0n?'SHORT' as const:'EXCESS' as const;
  // Selisih yang setara 1-3 pcs barang tertentu: petunjuk salah hitung atau barang keluar yang belum tercatat.
  const hintRows=difference===0n?[]:await db.product.findMany({where:{sellPrice:{gt:0n}},select:{name:true,sellPrice:true},take:600});
  const hints=differenceHints(difference,hintRows);
- return{hints,openingBalance:openingBalance.toString(),expectedBalance:expectedBalance.toString(),actualBalance:actualBalance.toString(),movementDelta:movementDelta.toString(),difference:difference.toString(),status,sourceConflicts:conflicts,itemSales:itemSales.toString()};
+ return{...(autoAdmin?{adminAuto:adminAuto.toString()}:{}),hints,openingBalance:openingBalance.toString(),expectedBalance:expectedBalance.toString(),actualBalance:actualBalance.toString(),movementDelta:movementDelta.toString(),difference:difference.toString(),status,sourceConflicts:conflicts,itemSales:itemSales.toString()};
+}
+// Admin yang dihitung otomatis ikut disimpan di laporan, supaya ringkasan owner memuatnya.
+function withAutoAdmin(draft:RecapDraft,check:RecapDraft['balanceCheck']):RecapDraft{
+ const amount=BigInt(check?.adminAuto??'0');
+ return amount>0n?{...draft,entries:[...draft.entries,{category:'service_fee',label:'admin (dihitung otomatis)',amount:amount.toString(),operation:'set'}]}:draft;
 }
 // Teks untuk grup. Uang lebih (jumlah dan keterangannya) hanya dikirim ke owner, tidak ditampilkan di grup.
 function formatBalanceCheck(check:NonNullable<RecapDraft['balanceCheck']>){
  const expected=BigInt(check.expectedBalance),actual=BigInt(check.actualBalance),difference=BigInt(check.difference);
- if(check.status==='EXCESS')return 'Saldo akhir yang dihitung karyawan: '+formatTelegramRupiah(actual);
+ if(check.status==='EXCESS'||check.status==='MATCH'&&check.adminAuto!==undefined)return 'Saldo akhir yang dihitung karyawan: '+formatTelegramRupiah(actual)+(check.adminAuto!==undefined?'\nAdmin tidak ditulis, jadi dihitung otomatis.':'');
  const lines=['Saldo seharusnya menurut RMCS + rekap: '+formatTelegramRupiah(expected),'Saldo akhir yang dihitung karyawan: '+formatTelegramRupiah(actual)];
  if(check.status==='MATCH')lines.push('✅ Saldo cocok.');
  else lines.push('⚠️ Kekurangan '+formatTelegramRupiah(-difference)+'. Dilaporkan ke Owner.',balanceExplanation(check.status,formatTelegramRupiah(-difference),check.hints));
@@ -431,7 +440,7 @@ async function sendReportDraft(chatId:bigint,actor:TelegramActor,sessionId:strin
   session={...session,revision};draft=nextDraft;
  }
  const stockOpeningText=opening.payload.reviewStatus==='OWNER_REVIEW'?'\n\nSTOK AWAL: ada selisih untuk tinjauan Owner.':'';
- const balanceText=balanceCheck?'\n\n💰 SALDO TOTAL: '+formatTelegramRupiah(BigInt(balanceCheck.actualBalance))+(balanceCheck.status==='MATCH'?' ✅ cocok':balanceCheck.status==='SHORT'?' ⚠️ kurang '+formatTelegramRupiah(-BigInt(balanceCheck.difference))+'\n'+balanceExplanation('SHORT',formatTelegramRupiah(-BigInt(balanceCheck.difference)),balanceCheck.hints):''):'';
+ const balanceText=balanceCheck?'\n\n💰 SALDO TOTAL: '+formatTelegramRupiah(BigInt(balanceCheck.actualBalance))+(balanceCheck.status==='MATCH'?(balanceCheck.adminAuto!==undefined?'\nAdmin tidak ditulis, jadi dihitung otomatis.':' ✅ cocok'):balanceCheck.status==='SHORT'?' ⚠️ kurang '+formatTelegramRupiah(-BigInt(balanceCheck.difference))+'\n'+balanceExplanation('SHORT',formatTelegramRupiah(-BigInt(balanceCheck.difference)),balanceCheck.hints):''):'';
  const issues=recapIssues(draft),stockRows:string[]=[];
  const productIds=[...new Set([...(draft.inventoryLines??[]).flatMap(line=>line.productId?[line.productId]:[]),...opening.payload.lines.map(line=>line.productId)])];
  const products=await prisma.product.findMany({where:{id:{in:productIds}},select:{id:true,name:true,stock:true,location:true,sellPrice:true}});
@@ -606,7 +615,7 @@ async function recordReportMessage(rawMessage:TelegramMessage,actor:TelegramActo
  if(prior.processedUpdateIds?.includes(updateId.toString())){await sendReportDraft(chatId,actor,session.id,stored.id);return;}
  // Pesan rekap yang sama persis dalam 1 menit kemungkinan terkirim dobel: tanya dulu, jangan langsung dijumlahkan.
  const duplicateKeyValue=inputDuplicateKey(message.text),nowMs=Date.now(),recentInputs=(prior.recentInputs??[]).filter(item=>nowMs-item.at<=60_000);
- if(!force&&duplicateKeyValue&&recentInputs.some(item=>item.key===duplicateKeyValue)){
+ if(!force&&!isCountMessage(message.text)&&duplicateKeyValue&&recentInputs.some(item=>item.key===duplicateKeyValue)){
   const asked:RecapDraft={...prior,pendingDuplicate:{text:message.text.slice(0,1000),at:nowMs}};
   const askedRevision=await saveInventoryDraft(session.id,stored.id,session.revision,asked);
   if(askedRevision===null)return sendTelegramMessage(chatId,'Rekap baru saja berubah. Tekan tombol Rekap untuk melihat yang terbaru.');
@@ -615,7 +624,7 @@ async function recordReportMessage(rawMessage:TelegramMessage,actor:TelegramActo
  // Pesan "Update stok" (sisa stok + Admin + Total): barang laku dihitung dari selisih stok, bukan ditulis karyawan.
  const openingForCount=isCountMessage(message.text)?await activeShiftOpening(chatId,actor.identityId):null;
  const countMessage=isCountMessage(message.text)?parseCountMessage(message.text,openingForCount?Number(openingForCount.payload.openingBalance):null):null;
- const extraction=countMessage?await extractCountMessage(countMessage,handoverLabels(openingForCount?.payload.shiftLabel??null,countShiftLabel(message.text))):await extractRecapMessage(message.text,prior);
+ const extraction=countMessage?await extractCountMessage(countMessage,handoverLabels(openingForCount?.payload.shiftLabel??null,countShiftLabel(message.text)),openingForCount?await injectsSince(chatId,new Date(openingForCount.payload.shiftStart)):[]):await extractRecapMessage(message.text,prior);
  let saved:RecapDraft|null=null;let savedRevision:number|null=null;
  for(let attempt=0;attempt<3&&!saved;attempt++){
   const current=await prisma.telegramSession.findUnique({where:{id:session.id}});
@@ -756,6 +765,7 @@ async function handleCommand(m:TelegramMessage,actor:TelegramActor,command:strin
 }
 async function handleCallback(c:TelegramCallback,actor:TelegramActor){
  if(c.data?.startsWith('rcms:rcv:')){await handleReceiptCallback(c,notifyOwnersText);return;}
+ if(c.data?.startsWith('rcms:inj:')){await handleInjectCallback(c,notifyOwnersText);return;}
  const menu=/^rcms:group:menu:(shift_open|rekap|status|cancel|check)$/.exec(c.data??'');
  if(menu){
   const m=c.message;
@@ -810,10 +820,11 @@ async function handleCallback(c:TelegramCallback,actor:TelegramActor){
    if(sessionClaim.count!==1)throw new Error('STALE_REPORT_REVISION');
    const claimed=await tx.telegramDraft.updateMany({where:{id:draft.id,status:'PENDING'},data:{status:'PROCESSING'}});
    if(claimed.count!==1)throw new Error('DRAFT_ALREADY_PROCESSED');
+   if(data.countSnapshot?.length){const rows=await tx.product.findMany({where:{id:{in:data.countSnapshot.map(item=>item.productId)}},select:{id:true,stock:true}}),stockNow=new Map(rows.map(row=>[row.id,row.stock]));if(data.countSnapshot.some(item=>stockNow.get(item.productId)!==item.stock))throw new Error('COUNT_STALE');}
    const checkedAt=new Date(),freshBalanceCheck=await calculateBalanceCheck(tx,shiftStart,openingBalance,endingBalance,checkedAt,data);
-   if(!data.balanceCheck||freshBalanceCheck.expectedBalance!==data.balanceCheck.expectedBalance||freshBalanceCheck.difference!==data.balanceCheck.difference||freshBalanceCheck.status!==data.balanceCheck.status||JSON.stringify(freshBalanceCheck.sourceConflicts)!==JSON.stringify(data.balanceCheck.sourceConflicts))throw new Error('BALANCE_CHECK_STALE');
+   if(!data.balanceCheck||freshBalanceCheck.expectedBalance!==data.balanceCheck.expectedBalance||freshBalanceCheck.difference!==data.balanceCheck.difference||freshBalanceCheck.status!==data.balanceCheck.status||freshBalanceCheck.adminAuto!==data.balanceCheck.adminAuto||JSON.stringify(freshBalanceCheck.sourceConflicts)!==JSON.stringify(data.balanceCheck.sourceConflicts))throw new Error('BALANCE_CHECK_STALE');
    finalBalanceCheck=freshBalanceCheck;
-   const payload={...buildAggregateReport(data),shiftId:shiftOpening.payload.shiftId??shiftOpening.row.id,openedByIdentityId:shiftOpening.payload.openedByIdentityId,closedByIdentityId:actor.identityId,openingStockSnapshot,closingStockCounts:[...closingCounts].map(([productId,actualQty])=>({productId,actualQty})),closingStockAssumed,balanceReconciliation:{...freshBalanceCheck,reviewStatus:freshBalanceCheck.status==='MATCH'?'CLEAR':'REPORTED_TO_OWNER',checkedAt:checkedAt.toISOString()}};
+   const payload={...buildAggregateReport(withAutoAdmin(data,freshBalanceCheck)),shiftId:shiftOpening.payload.shiftId??shiftOpening.row.id,openedByIdentityId:shiftOpening.payload.openedByIdentityId,closedByIdentityId:actor.identityId,openingStockSnapshot,closingStockCounts:[...closingCounts].map(([productId,actualQty])=>({productId,actualQty})),closingStockAssumed,balanceReconciliation:{...freshBalanceCheck,reviewStatus:freshBalanceCheck.status==='MATCH'?'CLEAR':'REPORTED_TO_OWNER',checkedAt:checkedAt.toISOString()}};
    const report=await tx.telegramShiftReport.create({data:{draftId:draft.id,userId:actor.linkedUserId,telegramIdentityId:actor.identityId,chatId,shiftLabel:data.shiftLabel,payload},select:{id:true}});reportIdResult=report.id;
    postings=await postTelegramInventory(tx,report.id,actor.linkedUserId,actor.identityId,data,shiftStart,checkedAt);
    const closingStates=await tx.product.findMany({where:{id:{in:shiftOpening.payload.lines.map(line=>line.productId)}},select:{id:true,name:true,provider:true,stock:true}}),statesById=new Map(closingStates.map(product=>[product.id,product]));
@@ -832,6 +843,7 @@ async function handleCallback(c:TelegramCallback,actor:TelegramActor){
   if((e as {code?:string}).code==='P2034'){await say('Ada yang menekan bersamaan. Belum ada yang tersimpan, silakan tekan Selesai sekali lagi.');return;}
   if((e as Error).message==='STALE_REPORT_REVISION'){await say('Rekap baru saja berubah. Tekan tombol Rekap untuk melihat yang terbaru.');return;}
   if((e as Error).message==='SHIFT_OPENING_ALREADY_CLOSED'){await say('Shift ini sudah ditutup.');return;}
+  if((e as Error).message==='COUNT_STALE'){await say('Stok berubah. Kirim ulang Update stok.');await sendTelegramMessage(chatId,'⚠️ Belum disimpan: stok berubah sejak laporan ini dibuat (ada barang masuk, inject, atau perubahan dari owner). Kirim ulang pesan “Update stok” dengan jumlah yang ada sekarang, lalu tekan Selesai.');return;}
   if((e as Error).message==='BALANCE_CHECK_STALE'){
    const refreshed={...data,balanceCheck:await calculateBalanceCheck(prisma,shiftStart,openingBalance,endingBalance,new Date(),data)};
    const newRevision=await saveInventoryDraft(active.id,draft.id,active.revision,refreshed);
@@ -842,16 +854,16 @@ async function handleCallback(c:TelegramCallback,actor:TelegramActor){
   if(e instanceof TelegramInventoryError){await say(e.message);await sendTelegramMessage(chatId,e.message+' Tidak ada stok yang diubah. Periksa /rekap atau minta tinjauan owner.');return;}
   throw e;
  }
- await answerTelegramCallback(c.id,finalBalanceCheck?.status==='MATCH'?'Rekap disimpan. Saldo cocok.':finalBalanceCheck?.status==='SHORT'?'Rekap tersimpan; selisih saldo dilaporkan ke Owner.':'Rekap disimpan.');
+ await answerTelegramCallback(c.id,finalBalanceCheck?.status==='MATCH'&&finalBalanceCheck.adminAuto===undefined?'Rekap disimpan. Saldo cocok.':finalBalanceCheck?.status==='SHORT'?'Rekap tersimpan; selisih saldo dilaporkan ke Owner.':'Rekap disimpan.');
  const summary=postings.map(posting=>{const ids=posting.lineId.split(',');const label=ids.map(id=>(data.inventoryLines??[]).find(line=>line.id===id)?.label).filter(Boolean).join(' / ');return '• '+label+': '+posting.appliedQty+' unit dikurangi';}).join('\n');
  const correctionHelp=postings.map(posting=>' /koreksi '+reportIdResult+' '+posting.lineId+' <jumlah-baru> <alasan>').join('\n');
  const reconciliationText=finalBalanceCheck?formatBalanceCheck(finalBalanceCheck):'Saldo belum berhasil direkonsiliasi.';
  const closingStockReviewText=closingStockDifferences.length?'\n\n⚠️ Selisih stok akhir: '+closingStockDifferences.length+' produk. Tugas tinjauan tersimpan untuk Owner; stok tidak disesuaikan otomatis dari hitungan stok.':'\n\n✅ Stok akhir sesuai setelah pengurangan.';
  try{
   const check=finalBalanceCheck,gap=check?BigInt(check.difference):0n,gapAbs=gap<0n?-gap:gap;
-  const balanceLine=check?(check.status==='MATCH'?'PAS ✅ '+formatTelegramRupiah(BigInt(check.actualBalance)):(check.status==='SHORT'?'⚠️ KURANG ':'⚠️ LEBIH ')+formatTelegramRupiah(gapAbs)+' (seharusnya '+formatTelegramRupiah(BigInt(check.expectedBalance))+', dihitung karyawan '+formatTelegramRupiah(BigInt(check.actualBalance))+')'):'belum direkonsiliasi';
+  const balanceLine=check?(check.status==='MATCH'?(check.adminAuto===undefined?'PAS ✅ ':'tercatat ✅ ')+formatTelegramRupiah(BigInt(check.actualBalance)):(check.status==='SHORT'?'⚠️ KURANG ':'⚠️ LEBIH ')+formatTelegramRupiah(gapAbs)+' (seharusnya '+formatTelegramRupiah(BigInt(check.expectedBalance))+', dihitung karyawan '+formatTelegramRupiah(BigInt(check.actualBalance))+')'):'belum direkonsiliasi';
   const stockLine=closingStockDifferences.length?'⚠️ ada selisih\n'+closingStockDifferences.map(item=>'• '+item.name+': seharusnya '+item.expectedQty+', stok sebenarnya '+item.actualQty).join('\n'):'sesuai ✅';
-  await notifyOwnersText('📋 REKAP SHIFT DISIMPAN'+(data.shiftLabel?' · '+data.shiftLabel:'')+'\nKaryawan: '+(actor.sharedRecap?actor.sharedRecap.starterName+' (disimpan oleh '+actor.displayName+')':actor.displayName)+(data.contributors?.length?'\nIkut mengisi: '+data.contributors.join(', '):'')+(summary?'\n\n'+summary:'')+'\n\nAdmin: '+formatTelegramRupiah(BigInt(recapTotals(data).service_fee))+' · Pengeluaran: '+formatTelegramRupiah(BigInt(recapTotals(data).expense))+'\n💰 Saldo: '+balanceLine+(check&&check.status!=='MATCH'?'\n'+balanceExplanation(check.status,formatTelegramRupiah(gapAbs),check.hints):'')+'\n📦 Stok akhir: '+stockLine+(data.countNotes?.length?'\n\nℹ️ Catatan hitungan:\n'+data.countNotes.map(note=>'• '+note).join('\n'):'')+'\n\nSaldo sistem sudah mengikuti hitungan karyawan. Penyebab selisih (jika ada) silakan diperiksa manual.\nID laporan: '+reportIdResult);
+  await notifyOwnersText('📋 REKAP SHIFT DISIMPAN'+(data.shiftLabel?' · '+data.shiftLabel:'')+'\nKaryawan: '+(actor.sharedRecap?actor.sharedRecap.starterName+' (disimpan oleh '+actor.displayName+')':actor.displayName)+(data.contributors?.length?'\nIkut mengisi: '+data.contributors.join(', '):'')+(summary?'\n\n'+summary:'')+'\n\nAdmin: '+formatTelegramRupiah(BigInt(recapTotals(withAutoAdmin(data,check)).service_fee))+(check?.adminAuto!==undefined?' (dihitung dari sisa uang)':'')+' · Pengeluaran: '+formatTelegramRupiah(BigInt(recapTotals(data).expense))+'\n💰 Saldo: '+balanceLine+(check&&check.status!=='MATCH'?'\n'+balanceExplanation(check.status,formatTelegramRupiah(gapAbs),check.hints):'')+(check?.adminAuto!==undefined?'\nℹ️ Admin = uang terkumpul dikurangi penjualan barang dan catatan lain. Barang laku yang tidak ditulis atau belum di katalog, dan salah hitung, ikut masuk ke angka ini'+(check.status==='SHORT'?'; karena uangnya kurang, admin dicatat 0 dan kurang sebenarnya bisa lebih besar':'')+'.':'')+'\n📦 Stok akhir: '+stockLine+(data.countNotes?.length?'\n\nℹ️ Catatan hitungan:\n'+data.countNotes.map(note=>'• '+note).join('\n'):'')+'\n\nSaldo sistem sudah mengikuti hitungan karyawan. Penyebab selisih (jika ada) silakan diperiksa manual.\nID laporan: '+reportIdResult);
  }catch{/* Rincian untuk owner hanya pelengkap. */}
  // Laporan stok sekaligus serah terima: shift berikutnya langsung dimulai dari hitungan yang baru disimpan.
  if(data.stockRaises?.length){
@@ -860,7 +872,7 @@ async function handleCallback(c:TelegramCallback,actor:TelegramActor){
   }catch{await sendTelegramMessage(chatId,'Rekap tersimpan, tetapi stok yang lebih besar dari catatan gagal disamakan. Kirim “Update stok buka” untuk menyamakannya.');}
  }
  const nextStarted=data.countNotes?.length?await autoOpenShift(chatId,actor,data.nextShiftLabel??null).catch(()=>false):false;
- await sendLongTelegramMessage(chatId,(nextStarted?'▶️ Shift '+(data.nextShiftLabel??'berikutnya')+' otomatis dimulai dari hitungan ini.\n\n':'')+'✅ REKAP DISIMPAN'+(data.shiftLabel?' · Shift '+data.shiftLabel:'')+(summary?'\n\n'+summary:'')+'\n\n💰 Saldo: '+(finalBalanceCheck?.status==='SHORT'?'kurang '+formatTelegramRupiah(-BigInt(finalBalanceCheck.difference))+' ⚠️':finalBalanceCheck?.status==='MATCH'?'cocok ✅':'tercatat ✅')+'\n📦 Stok akhir: '+(closingStockDifferences.length?'ada selisih ⚠️ (dicatat untuk Owner)':'sesuai ✅')+'\n\nSalah catat? Tulis saja, contoh: axis 13gb tadi harusnya 5.\nAda yang terlewat? Tulis: susulan <barang atau uang>.');
+ await sendLongTelegramMessage(chatId,(nextStarted?'▶️ Shift '+(data.nextShiftLabel??'berikutnya')+' otomatis dimulai dari hitungan ini.\n\n':'')+'✅ REKAP DISIMPAN'+(data.shiftLabel?' · Shift '+data.shiftLabel:'')+(summary?'\n\n'+summary:'')+'\n\n💰 Saldo: '+(finalBalanceCheck?.status==='SHORT'?'kurang '+formatTelegramRupiah(-BigInt(finalBalanceCheck.difference))+' ⚠️':finalBalanceCheck?.status==='MATCH'?(finalBalanceCheck.adminAuto===undefined?'cocok ✅':'tercatat ✅'):'tercatat ✅')+'\n📦 Stok akhir: '+(closingStockDifferences.length?'ada selisih ⚠️ (dicatat untuk Owner)':'sesuai ✅')+'\n\nSalah catat? Tulis saja, contoh: axis 13gb tadi harusnya 5.\nAda yang terlewat? Tulis: susulan <barang atau uang>.');
 }
 async function handleLateEntry(m:TelegramMessage,actor:TelegramActor,content:string,updateId:bigint){
  const chatId=telegramId(m.chat.id);if(chatId===null)return;
@@ -964,7 +976,8 @@ async function handleMorningCountMessage(m:TelegramMessage,actor:TelegramActor){
  if(count.total?.amount!=null&&count.total.assumedThousands)lines.push('ℹ️ Modal “'+count.total.raw+'” dibaca '+money(count.total.amount)+' (angka tanpa satuan dianggap ribuan).');
  if(result.unmatched.length)lines.push('⚠️ Belum dikenali (tidak diubah): '+result.unmatched.join(', ')+'. Tulis ulang dengan nama lengkap atau kabari owner.');
  for(const note of result.notes)lines.push('ℹ️ '+note);
- lines.push('','Saat ganti shift, kirim Update stok + Admin + Total. Laporan itu menutup shift ini (penjualan dicocokkan) dan langsung memulai shift berikutnya.');
+ for(const line of count.injectLines??[])lines.push('⚠️ Baris inject tidak diproses: “'+line+'”. Kirim terpisah “Inject nama barang : jumlah” lalu tekan Simpan.');
+ lines.push('','Saat ganti shift, kirim Update stok + Total (Admin boleh dikosongkan). Laporan itu menutup shift ini (penjualan dicocokkan) dan langsung memulai shift berikutnya.');
  await sendLongTelegramMessage(chatId,lines.join('\n'));
  if(result.changes.length||result.balance?.changed||result.unmatched.length||previousUnreported){
   const owner=[handover,'Karyawan: '+actor.displayName,...(previousUnreported?['⚠️ Shift sebelumnya tidak mengirim laporan penutup.']:[])];
@@ -1034,10 +1047,12 @@ async function processUpdate(u:TelegramUpdate){
  let aiIntent:ShiftIntent|null=null;
  // Barang masuk ("Barang masuk: axis 3 hari : 10") boleh kapan saja, termasuk saat rekap sedang diisi.
  const receiptMessage=!!m?.text&&!m.photo&&!m.document&&!c&&!command&&isReceiptMessage(m.text);
+ // Inject voucher ("Inject axis 3 hari : 10") boleh kapan saja selama shift berjalan.
+ const injectMessage=!!m?.text&&!m.photo&&!m.document&&!c&&!command&&isInjectMessage(stripBotMention(m.text));
  let recapStart=startRequest;
  let sharedContent=false;
  let morningCount=false;
- if(!c&&!command&&!startRequest&&!assistantRequest&&lateEntry===null&&!receiptMessage){
+ if(!c&&!command&&!startRequest&&!assistantRequest&&lateEntry===null&&!receiptMessage&&!injectMessage){
   const existingIdentity=await prisma.telegramIdentity.findUnique({where:{telegramUserId:senderId},select:{id:true}});
   const active=existingIdentity?await prisma.telegramSession.findUnique({where:{chatId_telegramIdentityId:{chatId:BigInt(chat.id),telegramIdentityId:existingIdentity.id}},select:{state:true,draftId:true,expiresAt:true}}):null;
   const inFlow=!!active&&['REPORTING','OPENING'].includes(active.state)&&!!active.draftId&&active.expiresAt>new Date();
@@ -1056,12 +1071,13 @@ async function processUpdate(u:TelegramUpdate){
  const claim=await claimUpdate(id);if(claim==='PROCESSED')return true;if(claim==='BUSY')throw new TelegramUpdateBusy();
  try{
   let actor=await identifyTelegramActor(from,BigInt(chat.id));if(!actor)throw new Error('Invalid sender id');
-  const recapRelated=c?recapCallback(c.data):!!m&&(command?command.command==='rekap':lateEntry===null&&!(assistantRequest&&m.text)&&aiIntent?.intent!=='correct_report'&&!receiptMessage);
+  const recapRelated=c?recapCallback(c.data):!!m&&(command?command.command==='rekap':lateEntry===null&&!(assistantRequest&&m.text)&&aiIntent?.intent!=='correct_report'&&!receiptMessage&&!injectMessage);
   if(recapRelated)actor=await joinSharedRecap(actor,BigInt(chat.id));
   if(c)await handleCallback(c,actor);
   else if(m&&command)await handleCommand(m,actor,command.command,command.args,id);
   else if(m&&lateEntry!==null)await handleLateEntry(m,actor,lateEntry,id);
   else if(m&&aiIntent)await handleAiShiftIntent(BigInt(chat.id),actor,aiIntent,m.text??'',m,id);
+  else if(m&&injectMessage){const running=await activeShiftOpening(BigInt(chat.id),actor.identityId);await handleInjectMessage(BigInt(chat.id),actor,stripBotMention(m.text??''),running?new Date(running.payload.shiftStart):null);}
   else if(m&&receiptMessage)await handleReceiptMessage(BigInt(chat.id),actor,m.text??'');
   else if(m&&morningCount)await handleMorningCountMessage(m,actor);
   else if(m&&recapStart){

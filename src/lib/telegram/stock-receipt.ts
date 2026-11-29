@@ -47,11 +47,13 @@ export async function handleReceiptMessage(chatId: bigint, actor: { identityId: 
   const NL = String.fromCharCode(10);
   const lines: ReceiptPayload['lines'] = [], preview: string[] = [], unknown: string[] = [], merged = new Map<number, number>();
   const catalogStock = new Map<number, { name: string; stock: number }>();
+  let voucher = false;
   for (const { item, product } of counts) {
     if (!product) { unknown.push(`${item.label} (${item.stock})`); continue; }
     if (item.stock < 1 || item.stock > MAX_QTY) { unknown.push(`${item.label} (${item.stock}) — jumlah tidak masuk akal`); continue; }
     merged.set(product.id, (merged.get(product.id) ?? 0) + item.stock);
     catalogStock.set(product.id, { name: product.name, stock: product.stock });
+    if (product.validity) voucher = true;
   }
   for (const [productId, qty] of merged) {
     const info = catalogStock.get(productId)!;
@@ -68,6 +70,7 @@ export async function handleReceiptMessage(chatId: bigint, actor: { identityId: 
   if (unknown.length) out.push('', '⚠️ Belum ada di katalog (tidak ikut disimpan): ' + unknown.join(', ') + '. Minta owner menambahkannya dulu.');
   if (parsed.invalid.length) out.push('', 'Baris ini tidak terbaca dan diabaikan: ' + parsed.invalid.slice(0, 6).join('; ') + '.');
   for (const note of duplicateNotes) out.push('', 'ℹ️ ' + note);
+  if (voucher) out.push('', '💉 Kalau voucher ini diisi pakai saldo toko, tekan Batal lalu kirim “Inject nama : jumlah” supaya saldo ikut berkurang.');
   out.push('', 'Stok baru bertambah setelah kamu tekan Simpan. Hitungan stok akhir shift nanti memakai stok yang sudah termasuk barang masuk ini.');
   return sendTelegramMessage(chatId, out.join(NL), receiptKeyboard(draft.id));
 }
