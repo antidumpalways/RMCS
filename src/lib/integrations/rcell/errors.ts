@@ -7,7 +7,7 @@ const ERRORS = {
   REPLAYED: [409, 'Permintaan yang sama sudah pernah diterima.', 'Buat nonce dan tanda tangan baru.'],
   FORBIDDEN: [403, 'Identitas ini tidak diizinkan.', 'Owner perlu mendaftarkan atau mengaktifkan ulang binding.'],
   RATE_LIMITED: [429, 'Terlalu banyak permintaan.', 'Tunggu satu menit.'],
-  WRITE_DISABLED: [403, 'Penulisan belum diaktifkan. Tidak ada data yang diubah.', 'Gunakan PWA atau Telegram untuk mencatat.'],
+  WRITE_DISABLED: [403, 'Penulisan belum diaktifkan. Tidak ada data yang diubah.', 'Pencatatan lewat Dot belum tersedia; jangan menganggap sudah tersimpan.'],
   FEATURE_DISABLED: [403, 'Fitur ini belum diaktifkan karena aturannya belum disetujui owner.', 'Gunakan jenis catatan lain.'],
   RESULT_TOO_LARGE: [400, 'Data pada rentang ini terlalu banyak.', 'Persempit rentang tanggal.'],
   INTERNAL: [500, 'Terjadi gangguan di server.', 'Coba lagi; sertakan trace_id bila berulang.'],

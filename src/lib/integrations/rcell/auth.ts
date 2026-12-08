@@ -13,11 +13,11 @@ const NONCE_TTL_MS = 10 * 60_000;
 export type RcellConfig = { audience: string; storeId: string; cursorSecret: string; keys: Map<string, string> };
 
 /**
- * Integrasi mati kecuali dinyalakan lengkap. Tahap ini hanya menerima lingkungan "staging", sehingga kode yang
- * terlanjur sampai di server lain tetap tidak melayani apa pun.
+ * Integrasi mati kecuali dinyalakan lengkap dan lingkungannya disebut jelas ("staging" atau "production").
+ * Di kedua lingkungan hanya baca; operasi tulis tetap ditolak.
  */
 export function rcellConfig(env: NodeJS.ProcessEnv = process.env): RcellConfig | null {
-  if (env.RCELL_INTEGRATION_ENABLED !== 'true' || env.RCELL_INTEGRATION_ENV !== 'staging') return null;
+  if (env.RCELL_INTEGRATION_ENABLED !== 'true' || !['staging', 'production'].includes(env.RCELL_INTEGRATION_ENV ?? '')) return null;
   const keys = new Map<string, string>();
   for (const entry of (env.RCELL_KEYS ?? '').split(',')) {
     const at = entry.indexOf(':');

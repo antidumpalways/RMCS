@@ -51,7 +51,31 @@ dan semua penulisan.
 HMAC-SHA256 (`signature.ts`), skew ±60 detik, nonce unik di tabel `RcellNonce` (anti-replay lintas instance dan batas
 60/menit), binding `RcellBinding` → user owner aktif dan toko yang sama, diperiksa setiap permintaan. Cookie PWA dan
 konteks Telegram tidak dipakai. Rotasi: `RCELL_KEYS` boleh berisi dua kunci. Cabut: `rcell-bind.ts revoke`.
-Integrasi mati kecuali `RCELL_INTEGRATION_ENABLED=true` **dan** `RCELL_INTEGRATION_ENV=staging`.
+Integrasi mati kecuali `RCELL_INTEGRATION_ENABLED=true` **dan** `RCELL_INTEGRATION_ENV` bernilai `staging` atau `production`
+(keduanya hanya baca).
+
+## 4b. Keputusan owner sesudah tahap 1
+
+- Dot akan menjadi satu-satunya alat, untuk owner **dan** karyawan; web dan bot Telegram ditinggalkan.
+- Web sudah ditutup lewat `src/middleware.ts` (hanya webhook, cron, integrasi yang dilayani).
+- Laporan diinginkan dikirim ke email.
+- Konsekuensi yang belum dikerjakan: akses karyawan (binding sekarang hanya owner), operasi tulis dan persetujuannya,
+  alur shift/inject/barang masuk, foto produk (masih tersimpan sebagai file Telegram; jangan hapus bot sebelum dipindah),
+  dan ringkasan harian.
+
+## 4c. Menyalakan di database asli (baca saja)
+
+1. Isi di Vercel: `RCELL_INTEGRATION_ENABLED=true`, `RCELL_INTEGRATION_ENV=production`, `RCELL_KEYS`, `RCELL_AUDIENCE`,
+   `RCELL_STORE_ID`, `RCELL_CURSOR_SECRET`, lalu redeploy.
+2. Daftarkan ID pengguna Sites milik owner lewat SQL editor database:
+
+```sql
+INSERT INTO "RcellBinding" (id, subject, "userId", "storeId", scopes)
+SELECT 'owner-dot-1', '<ID_DARI_DOT>', id, '<RCELL_STORE_ID>', ARRAY['read']
+FROM "User" WHERE role = 'owner' AND active ORDER BY id LIMIT 1;
+```
+
+3. Cabut kapan saja: `UPDATE "RcellBinding" SET active = false, "revokedAt" = now();`
 
 Batas yang diketahui: permintaan dengan tanda tangan salah tidak dibatasi lajunya oleh aplikasi (andalkan platform);
 `list_records` jenis `shifts` mengambil cadangan 50 baris per sumber untuk penggabungan.

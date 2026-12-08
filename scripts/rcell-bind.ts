@@ -5,7 +5,7 @@
 import { prisma } from '../src/lib/prisma';
 
 async function main() {
-  if (process.env.RCELL_INTEGRATION_ENV !== 'staging') throw new Error('Hanya untuk staging: set RCELL_INTEGRATION_ENV=staging.');
+  if (!['staging', 'production'].includes(process.env.RCELL_INTEGRATION_ENV ?? '')) throw new Error('Set RCELL_INTEGRATION_ENV=staging atau production.');
   const [command, ...rest] = process.argv.slice(2);
   const option = (name: string) => { const at = rest.indexOf('--' + name); return at >= 0 ? rest[at + 1] : undefined; };
   const storeId = process.env.RCELL_STORE_ID;

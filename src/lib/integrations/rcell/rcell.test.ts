@@ -7,11 +7,11 @@ process.env.DATABASE_URL ??= 'postgresql://x:x@127.0.0.1:1/x';
 const root = resolve(__dirname, '../../../..');
 const base = { RCELL_INTEGRATION_ENABLED: 'true', RCELL_INTEGRATION_ENV: 'staging', RCELL_KEYS: 'k1:' + 'a'.repeat(32), RCELL_AUDIENCE: 'aud', RCELL_STORE_ID: 'toko', RCELL_CURSOR_SECRET: 'c'.repeat(32) };
 
-test('integrasi mati secara bawaan dan menolak lingkungan selain staging', async () => {
+test('integrasi mati secara bawaan dan menolak lingkungan yang tidak disebut jelas', async () => {
   const { rcellConfig } = await import('./auth');
   assert.equal(rcellConfig({} as NodeJS.ProcessEnv), null);
   assert.ok(rcellConfig(base as unknown as NodeJS.ProcessEnv));
-  for (const change of [{ RCELL_INTEGRATION_ENV: 'production' }, { RCELL_INTEGRATION_ENABLED: '1' }, { RCELL_KEYS: 'k1:pendek' }, { RCELL_CURSOR_SECRET: '' }]) {
+  for (const change of [{ RCELL_INTEGRATION_ENV: 'prod' }, { RCELL_INTEGRATION_ENV: '' }, { RCELL_INTEGRATION_ENABLED: '1' }, { RCELL_KEYS: 'k1:pendek' }, { RCELL_CURSOR_SECRET: '' }]) {
     assert.equal(rcellConfig({ ...base, ...change } as unknown as NodeJS.ProcessEnv), null, JSON.stringify(change));
   }
 });

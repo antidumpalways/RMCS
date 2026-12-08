@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:telegram": "tsx --test src/lib/telegram/core.test.ts src/lib/telegram/recap.test.ts src/lib/telegram/vision.test.ts src/lib/telegram/inventory.test.ts src/lib/telegram/webhook.test.ts src/lib/telegram/owner-intent.test.ts src/lib/telegram/owner-agent.test.ts src/lib/telegram/owner-webhook.test.ts src/lib/telegram/shift-summary.test.ts src/lib/telegram/shift-intent.test.ts src/lib/telegram/group-routing.test.ts src/lib/telegram/owner-digest.test.ts src/lib/telegram/provider-packages.test.ts src/lib/telegram/catalog-list.test.ts src/lib/telegram/provider-list-parser.test.ts src/lib/telegram/item-line.test.ts src/lib/telegram/stock-list.test.ts src/lib/telegram/stock-ai.test.ts src/lib/telegram/new-product.test.ts src/lib/telegram/group-count.test.ts src/lib/telegram/stock-receipt.test.ts src/lib/telegram/photo-caption.test.ts src/lib/telegram/item-question.test.ts src/lib/telegram/inject.test.ts src/lib/telegram/seven-items.test.ts",
     "test:assistant": "tsc --module commonjs --target es2022 --esModuleInterop --skipLibCheck --outDir node_modules/.cache/assistant-tests --rootDir src src/lib/assistant-search.test.ts && node .\\node_modules\\.cache\\assistant-tests\\lib\\assistant-search.test.js",
-    "test:rcell": "tsx --test src/lib/integrations/rcell/rcell.test.ts",
+    "test:rcell": "tsx --test src/lib/integrations/rcell/rcell.test.ts src/middleware.test.ts",
     "test:rcell:db": "tsx --test --test-force-exit --test-concurrency=1 tests/integration/rcell/read.test.ts",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
