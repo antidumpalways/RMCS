@@ -85,6 +85,7 @@ model User {
   telegramCorrectionsApproved TelegramReportCorrection[] @relation("TelegramCorrectionApprover")
   linkedTelegramIdentity TelegramIdentity? @relation("LinkedTelegramUser")
   balanceAdjustments BalanceAdjustment[]
+  rcellBindings RcellBinding[]
   telegramUserId BigInt? @unique
   telegramLinkCodeHash String? @unique
   telegramLinkExpiresAt DateTime?
@@ -577,4 +578,33 @@ model ProductPhoto {
   productId Int      @id
   fileId    String
   updatedAt DateTime @updatedAt
+}
+
+// ============================================================================
+// Integrasi owner RCELL AI Dot (tambahan; tidak mengubah tabel yang ada)
+// ============================================================================
+// Identitas Site yang sudah diverifikasi di luar jalur permintaan, dipetakan ke satu user owner.
+model RcellBinding {
+  id        String    @id @default(cuid())
+  subject   String    @unique
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storeId   String
+  scopes    String[]
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  revokedAt DateTime?
+
+  @@index([userId])
+}
+
+// Penolak pengiriman ulang permintaan bertanda tangan; juga dasar pembatasan laju lintas instance.
+model RcellNonce {
+  nonce     String   @id
+  subject   String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([subject, createdAt])
+  @@index([expiresAt])
 }

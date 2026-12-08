@@ -1,5 +1,6 @@
 // automation.ts - semua kalkulasi otomatis RCMS
 // Profit = Harga Jual - Modal (tidak pernah diinput manual)
+import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { endOfDay, startOfDay, startOfMonth, endOfMonth } from './utils';
 
@@ -54,8 +55,8 @@ function last7Days(): string[] {
 // ============================================================================
 // KALKULASI PRODUK
 // ============================================================================
-export async function computeProductStats() {
-  const products = await prisma.product.findMany({
+export async function computeProductStats(db: Prisma.TransactionClient = prisma) {
+  const products = await db.product.findMany({
     select: { costPrice: true, sellPrice: true, stock: true },
   });
   let totalModal = 0n;
@@ -76,9 +77,9 @@ export async function computeProductStats() {
   };
 }
 
-export async function getLowStockProducts() {
+export async function getLowStockProducts(db: Prisma.TransactionClient = prisma) {
   // Stok <= minStock dianggap menipis, stock 0 dianggap habis
-  const all = await prisma.product.findMany({
+  const all = await db.product.findMany({
     select: { id: true, name: true, stock: true, minStock: true },
     orderBy: [{ stock: 'asc' }, { minStock: 'desc' }],
   });
@@ -103,16 +104,16 @@ export async function getStockAlert(): Promise<StockAlert> {
 // ============================================================================
 // KALKULASI TRANSAKSI (rentang waktu)
 // ============================================================================
-export async function computeTransactionStats(from: Date, to: Date) {
-  const sales = await prisma.saleTransaction.findMany({
+export async function computeTransactionStats(from: Date, to: Date, db: Prisma.TransactionClient = prisma) {
+  const sales = await db.saleTransaction.findMany({
     where: { createdAt: { gte: from, lte: to } },
     select: { totalRevenue: true, totalProfit: true },
   });
-  const services = await prisma.serviceTransaction.findMany({
+  const services = await db.serviceTransaction.findMany({
     where: { createdAt: { gte: from, lte: to } },
     select: { profit: true, count: true },
   });
-  const expenses = await prisma.expense.findMany({
+  const expenses = await db.expense.findMany({
     where: { createdAt: { gte: from, lte: to } },
     select: { amount: true },
   });
@@ -145,24 +146,17 @@ export async function computeTransactionStats(from: Date, to: Date) {
 // baru dihitung saat pelanggan mencicil/melunasi sehingga tidak terjadi dobel hitung
 // dengan penjualan tunai (yang sudah masuk lewat saleTransaction).
 // ============================================================================
-export async function computeCash() {
-  const s = await ensureSettings();
+// Rumus kas tanpa efek samping; computeCash dan pembacaan read-only memakai perhitungan yang sama.
+export async function cashPosition(db: Prisma.TransactionClient, cashInitial: bigint, before?: Date) {
+  const where = before ? { createdAt: { lt: before } } : {};
   const [sales, serviceProfit, debtPayments, expenses] = await Promise.all([
-    prisma.saleTransaction.aggregate({
-      _sum: { totalRevenue: true },
-    }),
-    prisma.serviceTransaction.aggregate({
-      _sum: { profit: true },
-    }),
-    prisma.debtPayment.aggregate({
-      _sum: { amount: true },
-    }),
-    prisma.expense.aggregate({
-      _sum: { amount: true },
-    }),
+    db.saleTransaction.aggregate({ where, _sum: { totalRevenue: true } }),
+    db.serviceTransaction.aggregate({ where, _sum: { profit: true } }),
+    db.debtPayment.aggregate({ where, _sum: { amount: true } }),
+    db.expense.aggregate({ where, _sum: { amount: true } }),
   ]);
   return (
-    s.cashInitial +
+    cashInitial +
     (sales._sum.totalRevenue ?? 0n) +
     (serviceProfit._sum.profit ?? 0n) +
     (debtPayments._sum.amount ?? 0n) -
@@ -170,24 +164,16 @@ export async function computeCash() {
   );
 }
 
+export async function computeCash() {
+  const s = await ensureSettings();
+  return cashPosition(prisma, s.cashInitial);
+}
+
 // Posisi kas toko pada suatu waktu (sebelum tanggal tersebut), dipakai sebagai
 // kas awal shift. Sama seperti computeCash tetapi dibatasi waktu.
 export async function cashOnHandAt(date: Date) {
   const s = await ensureSettings();
-  const where = { createdAt: { lt: date } };
-  const [sales, serviceProfit, debtPayments, expenses] = await Promise.all([
-    prisma.saleTransaction.aggregate({ where, _sum: { totalRevenue: true } }),
-    prisma.serviceTransaction.aggregate({ where, _sum: { profit: true } }),
-    prisma.debtPayment.aggregate({ where, _sum: { amount: true } }),
-    prisma.expense.aggregate({ where, _sum: { amount: true } }),
-  ]);
-  return (
-    s.cashInitial +
-    (sales._sum.totalRevenue ?? 0n) +
-    (serviceProfit._sum.profit ?? 0n) +
-    (debtPayments._sum.amount ?? 0n) -
-    (expenses._sum.amount ?? 0n)
-  );
+  return cashPosition(prisma, s.cashInitial, date);
 }
 
 // Awal shift: bila shift sebelumnya sudah ditutup dengan kas fisik, lanjutkan
