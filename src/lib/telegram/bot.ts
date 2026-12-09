@@ -16,6 +16,8 @@ import { applyMorningCount } from './morning-count';
 import { applyStockRaises } from './stock-raise';
 import { handleInjectCallback, handleInjectMessage, injectsSince, isInjectMessage } from './inject';
 import { handleOwnerPhoto, handleOwnerPhotoPick, isOwnerPhotoMessage } from './owner-photo';
+import { handleOwnerRackCallback, handleOwnerRackList } from './owner-rack';
+import { isRackList } from './rack-list';
 import { handleReceiptCallback, handleReceiptMessage, isReceiptMessage } from './stock-receipt';
 import { extractCountMessage } from './count-extract';
 import { authorizedOwnerPrivateChat } from './owner-intent';
@@ -1016,12 +1018,16 @@ async function processUpdate(u:TelegramUpdate){
     else await sendTelegramMessage(chat.id,'Asisten administrasi hanya tersedia untuk owner yang telah diotorisasi.');
    }else if(c?.data?.startsWith('rcms:owner:photo:')){
     try{await handleOwnerPhotoPick(c,from.id);}catch{await answerTelegramCallback(c.id,'Saya belum bisa menyimpan foto itu. Coba kirim ulang.');}
+   }else if(c?.data?.startsWith('rcms:owner:rack:')){
+    try{await handleOwnerRackCallback(c,from.id);}catch{await answerTelegramCallback(c.id,'Saya belum bisa menyimpan daftar itu. Tekan lagi sebentar lagi.');}
    }else if(c){
     try{await handleOwnerCallback(c,from.id);}catch{
      await answerTelegramCallback(c.id,'Saya belum bisa menyelesaikan tombol ini. Periksa status terbaru sebelum mencoba lagi.');
     }
    }else if(m&&isOwnerPhotoMessage(m)){
     await handleOwnerPhoto(m,from.id);
+   }else if(m?.text&&isRackList(m.text)){
+    try{await handleOwnerRackList(BigInt(chat.id),m.text);}catch{await sendTelegramMessage(chat.id,'Maaf, daftar rak itu belum bisa saya proses. Belum ada yang disimpan; coba kirim lagi.');}
    }else if(m){
     await handleOwnerMessage(m,from.id);
    }

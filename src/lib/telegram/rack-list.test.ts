@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePhotoCaption } from './photo-caption';
+import { isRackList, parseRackList } from './rack-list';
+
+test('daftar per rak: harga bersama berlaku untuk semua rak', () => {
+  const text = 'Rak A1\nSilikon Vivo Y12 : 4\nSilikon Oppo A57: 3 pcs\n\nrak b-2:\nSilikon Redmi 12C = 5\nModal 5rb, jual 15rb';
+  assert.equal(isRackList(text), true);
+  const { items, errors } = parseRackList(text);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(items.map(item => [item.rack, item.name, item.qty, item.costPrice, item.sellPrice]), [
+    ['A1', 'Silikon Vivo Y12', 4, 5000, 15000], ['A1', 'Silikon Oppo A57', 3, 5000, 15000], ['B2', 'Silikon Redmi 12C', 5, 5000, 15000]]);
+});
+
+test('harga per rak tidak menular, dan baris salah dilaporkan', () => {
+  const { items, errors } = parseRackList('Rak A1\nSilikon A : 1\njual 15rb\nRak A2\nSilikon B : 2\njual 20.000\nRak A3\nSilikon C : 1\nSilikon D banyak\nsilikon c : 2');
+  assert.deepEqual(items.map(item => item.sellPrice), [15000, 20000, null]);
+  assert.equal(errors.length, 2);
+});
+
+test('pesan lain tidak dianggap daftar rak', () => {
+  for (const text of ['Rak HP : 5', 'Update stok\nSilikon A : 2', 'pindahkan Silikon A ke Rak A1', 'Rak A1']) assert.equal(isRackList(text), false, text);
+});
+
+test('lokasi di keterangan foto', () => {
+  assert.deepEqual(parsePhotoCaption('Tambah aksesoris\nCharger Vivo 18W\nJual: 35rb\nStok: 5\nLokasi: A1'),
+    { kind: 'create', name: 'Charger Vivo 18W', category: 'aksesoris', costPrice: null, sellPrice: 35000, stock: 5, location: 'A1' });
+  assert.deepEqual(parsePhotoCaption('Foto: Charger Vivo 18W\nLokasi: A1'), { kind: 'attach', name: 'Charger Vivo 18W', location: 'A1' });
+  assert.deepEqual(parsePhotoCaption('Foto: Rak HP'), { kind: 'attach', name: 'Rak HP' });
+});

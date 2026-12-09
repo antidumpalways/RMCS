@@ -5,11 +5,12 @@
 //   Modal: 20rb
 //   Jual: 35rb
 //   Stok: 5
+//   Lokasi: A1                                 -> opsional, juga untuk "Foto: …"
 import { parseAmount } from './stock-list';
 
 export type PhotoCaption =
-  | { kind: 'attach'; name: string }
-  | { kind: 'create'; name: string; category: string | null; costPrice: number | null; sellPrice: number; stock: number | null }
+  | { kind: 'attach'; name: string; location?: string }
+  | { kind: 'create'; name: string; category: string | null; costPrice: number | null; sellPrice: number; stock: number | null; location?: string }
   | { kind: 'invalid'; reason: string };
 
 /** Berbagai ejaan "aksesoris": aksesori, accessories, accesories, asesoris, acc. */
@@ -30,15 +31,18 @@ export function parsePhotoCaption(raw: string): PhotoCaption | null {
     rest = rest.slice(0, match.index) + '\n' + rest.slice(match.index + match[0].length);
     return match[1].trim();
   };
+  // "rak" tanpa titik dua dibiarkan, karena bisa bagian nama barang (mis. "Rak HP").
+  const location = take(/\b(?:lokasi\s*[:=]?|rak\s*[:=])\s*([^\n,;]{1,20})/iu);
+  const place = location ? { location } : {};
   const category = take(/\bkategori\s*[:=]\s*([^\n,;]+)/iu);
   const cost = take(new RegExp('\\b(?:harga\\s+)?(?:modal|beli)(?:nya)?\\s*[:=]?\\s*(' + MONEY + ')', 'iu'));
   const sell = take(new RegExp('\\b(?:harga\\s+jual|jual|harga)(?:nya)?\\s*[:=]?\\s*(' + MONEY + ')', 'iu'));
   const stock = take(/\b(?:stok|stock|jumlah|qty)(?:nya)?\s*[:=]?\s*(\d+)(?:\s*(?:pcs|unit|biji|buah)\b)?/iu);
   if (sell === null) {
-    const attach = cost === null && stock === null ? ATTACH.exec(text) : null;
+    const attach = cost === null && stock === null ? ATTACH.exec(rest.replace(/^[\s,;]+|[\s,;]+$/g, '').replace(/\s*\n\s*/g, ' ')) : null;
     if (attach) {
       const name = attach[1].replace(/\s+/g, ' ').trim();
-      return name.length <= 100 ? { kind: 'attach', name } : { kind: 'invalid', reason: 'Nama barang terlalu panjang.' };
+      return name.length <= 100 ? { kind: 'attach', name, ...place } : { kind: 'invalid', reason: 'Nama barang terlalu panjang.' };
     }
     if (cost !== null || stock !== null || HEADER.test(text)) return { kind: 'invalid', reason: 'Harga jual belum ditulis. Contoh: “Jual: 35rb”.' };
     return null;
@@ -56,5 +60,5 @@ export function parsePhotoCaption(raw: string): PhotoCaption | null {
   const quantity = stock === null ? null : Number(stock);
   if (quantity !== null && quantity > 1_000_000) return { kind: 'invalid', reason: 'Jumlah stok terlalu besar.' };
   const accessory = header ? ACCESSORY.exec(header[0]) : null;
-  return { kind: 'create', name, category: category ?? (accessory ? accessory[0] : null), costPrice, sellPrice, stock: quantity };
+  return { kind: 'create', name, category: category ?? (accessory ? accessory[0] : null), costPrice, sellPrice, stock: quantity, ...place };
 }

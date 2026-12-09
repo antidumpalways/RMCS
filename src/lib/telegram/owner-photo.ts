@@ -1,6 +1,7 @@
 // Owner mengirim foto di chat pribadi: memasang foto ke barang yang ada, atau membuat barang baru berfoto.
 import { prisma } from '@/lib/prisma';
 import { savePhoto } from '@/lib/services/product-photo';
+import { findOrCreateRack } from '@/lib/services/rack';
 import { answerTelegramCallback, sendTelegramMessage } from './client';
 import { findProductCandidates, getCatalog, type CatalogProduct } from './owner-assistant';
 import { telegramOwnerAuthorized } from './owner-intent';
@@ -27,6 +28,7 @@ export const PHOTO_HELP = [
   'Modal: 20rb',
   'Jual: 35rb',
   'Stok: 5',
+  'Lokasi: A1',
   '',
   'Barang yang sudah ada:',
   'Foto: Charger Vivo 18W',
@@ -39,7 +41,7 @@ export function isOwnerPhotoMessage(m: OwnerPhotoMessage): boolean {
 }
 
 const ownerCaption = (title: string) => (product: CatalogProduct) =>
-  `${title}\n${product.name}\nHarga jual: ${money(product.sellPrice)}\nModal: ${money(product.costPrice)}\nStok: ${product.stock}\nKategori: ${product.category.name}`;
+  `${title}\n${product.name}\nHarga jual: ${money(product.sellPrice)}\nModal: ${money(product.costPrice)}\nStok: ${product.stock}\nKategori: ${product.category.name}${product.location ? `\nLokasi: ${product.location.name}` : ''}`;
 
 async function attachPhoto(chatId: bigint, product: CatalogProduct, fileId: string, note = '') {
   if (!await savePhoto(product.id, fileId)) {
@@ -63,12 +65,13 @@ async function createWithPhoto(chatId: bigint, ownerId: number, spec: Extract<Ph
   const catalog = await getCatalog();
   const existing = catalog.find(product => squash(product.name) === squash(spec.name));
   // Nama sudah ada: hanya fotonya yang dipasang, supaya harga dan stok tidak tertimpa tanpa sengaja.
-  if (existing) return attachPhoto(chatId, existing, fileId, 'Barang ini sudah ada, jadi harga dan stok tidak diubah (pakai “Update harga/modal/stok”).');
+  if (existing) return attachPhoto(chatId, await moveToRack(existing, spec.location), fileId, 'Barang ini sudah ada, jadi harga dan stok tidak diubah (pakai “Update harga/modal/stok”).');
   const category = await categoryFor(spec.category);
   if ('clarification' in category) return sendTelegramMessage(chatId, category.clarification + ' Belum ada yang disimpan.');
   const cost = BigInt(spec.costPrice ?? 0), stock = spec.stock ?? 0;
+  const location = spec.location ? await findOrCreateRack(prisma, spec.location) : null;
   const created = await prisma.$transaction(async tx => {
-    const row = await tx.product.create({ data: { name: spec.name, categoryId: category.id, costPrice: cost, sellPrice: BigInt(spec.sellPrice), stock, minStock: 1 }, select: { id: true } });
+    const row = await tx.product.create({ data: { name: spec.name, categoryId: category.id, locationId: location?.id ?? null, costPrice: cost, sellPrice: BigInt(spec.sellPrice), stock, minStock: 1 }, select: { id: true } });
     if (stock > 0) await tx.inventoryMovement.create({ data: { productId: row.id, type: 'IN', qty: stock, costAtTime: cost, note: 'Stok awal produk berfoto Telegram owner ' + ownerId, userId: null } });
     return row;
   });
@@ -78,7 +81,7 @@ async function createWithPhoto(chatId: bigint, ownerId: number, spec: Extract<Ph
     spec.costPrice !== null && BigInt(spec.sellPrice) < cost ? '⚠️ Harga jual di bawah modal.' : '',
   ].filter(Boolean).join('\n\n');
   const product: CatalogProduct = { id: created.id, name: spec.name, sku: null, provider: null, validity: null, stock, minStock: 1, costPrice: cost,
-    sellPrice: BigInt(spec.sellPrice), locationId: null, updatedAt: new Date(), category: { name: category.name }, location: null };
+    sellPrice: BigInt(spec.sellPrice), locationId: location?.id ?? null, updatedAt: new Date(), category: { name: category.name }, location: location ? { name: location.name } : null };
   if (!await savePhoto(created.id, fileId)) {
     return sendTelegramMessage(chatId, `Barang ${spec.name} tersimpan, tetapi fotonya belum. Kirim ulang fotonya dengan keterangan “Foto: ${spec.name}”.`);
   }
@@ -96,12 +99,19 @@ async function askWhich(chatId: bigint, name: string, candidates: CatalogProduct
   ] });
 }
 
-async function attachByName(chatId: bigint, name: string, fileId: string) {
+async function moveToRack(product: CatalogProduct, rack: string | undefined): Promise<CatalogProduct> {
+  if (!rack) return product;
+  const location = await findOrCreateRack(prisma, rack);
+  await prisma.product.update({ where: { id: product.id }, data: { locationId: location.id } });
+  return { ...product, locationId: location.id, location: { name: location.name } };
+}
+
+async function attachByName(chatId: bigint, name: string, fileId: string, rack?: string) {
   const catalog = await getCatalog();
   const exact = catalog.filter(product => squash(product.name) === squash(name));
-  if (exact.length === 1) return attachPhoto(chatId, exact[0], fileId);
+  if (exact.length === 1) return attachPhoto(chatId, await moveToRack(exact[0], rack), fileId);
   const candidates = exact.length ? exact.slice(0, 5) : await findProductCandidates(name, catalog);
-  if (candidates.length === 1 && strictProductMatch(name, candidates[0])) return attachPhoto(chatId, candidates[0], fileId);
+  if (candidates.length === 1 && strictProductMatch(name, candidates[0])) return attachPhoto(chatId, await moveToRack(candidates[0], rack), fileId);
   if (candidates.length) return askWhich(chatId, name, candidates, fileId);
   return sendTelegramMessage(chatId, `Barang “${name}” belum ada di katalog. Untuk membuatnya, kirim ulang fotonya dengan keterangan:\n\nTambah aksesoris\n${name}\nModal: …\nJual: …\nStok: …`);
 }
@@ -122,7 +132,7 @@ export async function handleOwnerPhoto(m: OwnerPhotoMessage, ownerId: number) {
     const parsed = parsePhotoCaption(text);
     if (parsed?.kind === 'invalid') return await sendTelegramMessage(chatId, parsed.reason + ' Belum ada yang disimpan.\n\n' + PHOTO_HELP);
     if (parsed?.kind === 'create') return await createWithPhoto(chatId, ownerId, parsed, fileId);
-    if (parsed?.kind === 'attach') return await attachByName(chatId, parsed.name, fileId);
+    if (parsed?.kind === 'attach') return await attachByName(chatId, parsed.name, fileId, parsed.location);
     // Keterangan berisi nama barang saja.
     if (!text.includes('\n') && text.length <= 100) return await attachByName(chatId, text, fileId);
     return await sendTelegramMessage(chatId, 'Keterangan fotonya belum saya pahami.\n\n' + PHOTO_HELP);
