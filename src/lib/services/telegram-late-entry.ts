@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import { prisma } from '@/lib/prisma';
 import { applyExtraction, emptyRecap, extractRecapMessage, recapTotals } from '@/lib/telegram/recap';
 import { planLateEntry } from '@/lib/telegram/late-entry-plan';
@@ -40,15 +41,20 @@ export async function applyLateEntry(input: {
       const costById = new Map(productRows.map(product => [product.id, product.costPrice]));
       const applied: Array<{ name: string; qty: number; stockAfter: number }> = [];
       for (const group of plan.groups) {
-        const updated = await tx.product.updateMany({ where: { id: group.product.id, stock: { gte: group.qty } }, data: { stock: { decrement: group.qty } } });
-        if (updated.count !== 1) throw new LateEntryRefused('stok ' + group.product.name + ' tidak cukup');
-        const movement = await tx.inventoryMovement.create({ data: { productId: group.product.id, type: 'TELEGRAM_LATE_ENTRY', qty: -group.qty,
-          costAtTime: costById.get(group.product.id) ?? 0n, note: ('Susulan Telegram ' + input.reportId + '; ' + input.content).slice(0, 300),
-          userId: input.linkedUserId, telegramIdentityId: input.identityId }, select: { id: true } });
+        const counted = !isUncounted(group.product.name);
+        let movementId: number | null = null;
+        if (counted) {
+          const updated = await tx.product.updateMany({ where: { id: group.product.id, stock: { gte: group.qty } }, data: { stock: { decrement: group.qty } } });
+          if (updated.count !== 1) throw new LateEntryRefused('stok ' + group.product.name + ' tidak cukup');
+          const movement = await tx.inventoryMovement.create({ data: { productId: group.product.id, type: 'TELEGRAM_LATE_ENTRY', qty: -group.qty,
+            costAtTime: costById.get(group.product.id) ?? 0n, note: ('Susulan Telegram ' + input.reportId + '; ' + input.content).slice(0, 300),
+            userId: input.linkedUserId, telegramIdentityId: input.identityId }, select: { id: true } });
+          movementId = movement.id;
+        }
         await tx.telegramInventoryPosting.create({ data: { operationKey: `${input.reportId}:late:${input.updateId}:${group.product.id}`, reportId: input.reportId,
           lineId: `late-${input.updateId}-${group.product.id}`, productId: group.product.id, sourceText: group.sources.join(' | ').slice(0, 2000),
-          productLabel: group.labels.join(' / ').slice(0, 500), reportedQty: group.qty, webAppQty: 0, coverage: 'UNRECORDED_ONLY', appliedQty: group.qty, movementId: movement.id } });
-        applied.push({ name: group.product.name, qty: group.qty, stockAfter: group.product.stock - group.qty });
+          productLabel: group.labels.join(' / ').slice(0, 500), reportedQty: group.qty, webAppQty: 0, coverage: 'UNRECORDED_ONLY', appliedQty: group.qty, movementId } });
+        applied.push({ name: group.product.name, qty: group.qty, stockAfter: group.product.stock - (counted ? group.qty : 0) });
       }
       let balanceAfter: bigint | null = null;
       if (plan.balanceDelta !== 0n) {

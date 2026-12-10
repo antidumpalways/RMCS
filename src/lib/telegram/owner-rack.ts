@@ -1,4 +1,5 @@
 // Owner melihat, mengisi, dan mengganti isi rak (barang tanpa foto): draf dulu, disimpan setelah tombol ditekan.
+import { isUncounted } from '@/lib/services/uncounted';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { findOrCreateRack, findRack, rackNames } from '@/lib/services/rack';
@@ -12,8 +13,8 @@ const idr = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR',
 const squash = (value: string) => value.toLocaleLowerCase('id-ID').replace(/[^\p{L}\p{N}]+/gu, '');
 
 type Plan =
-  | { type: 'create'; name: string; qty: number; rack: string; costPrice: number; sellPrice: number }
-  | { type: 'update'; productId: number; name: string; qty: number; rack: string; expectedStock: number; expectedLocationId: number | null };
+  | { type: 'create'; name: string; qty: number | null; rack: string; costPrice: number; sellPrice: number }
+  | { type: 'update'; productId: number; name: string; qty: number | null; rack: string; expectedStock: number; expectedLocationId: number | null };
 
 /** Barang yang sekarang ada di rak itu tetapi tidak ditulis di daftar baru. */
 type Leftover = { productId: number; name: string; locationId: number; rack: string };
@@ -24,7 +25,7 @@ export async function handleOwnerRackView(chatId: bigint, rack: string) {
   const location = await findRack(prisma, rack);
   const products = location ? await prisma.product.findMany({ where: { locationId: location.id }, select: { name: true, stock: true }, orderBy: { name: 'asc' } }) : [];
   if (!products.length) return sendTelegramMessage(chatId, `Rak ${rack} belum ada isinya. Untuk mengisi, kirim:\n\nRak ${rack}\nnama barang : jumlah\njual 15rb`);
-  await sendTelegramLongMessage(chatId, `Rak ${rack}\n${products.map(product => `${product.name} : ${product.stock}`).join('\n')}`);
+  await sendTelegramLongMessage(chatId, `Rak ${rack}\n${products.map(product => isUncounted(product.name) ? product.name : `${product.name} : ${product.stock}`).join('\n')}`);
   return sendTelegramMessage(chatId, 'Untuk mengubah isinya: salin daftar di atas, edit, lalu kirim lagi.');
 }
 
@@ -38,12 +39,12 @@ export async function handleOwnerRackList(chatId: bigint, text: string) {
     const product = found[0];
     if (product) {
       plans.push({ type: 'update', productId: product.id, name: product.name, qty: item.qty, rack: item.rack, expectedStock: product.stock, expectedLocationId: product.locationId });
-      lines.push(`• ${product.name}: stok ${product.stock} → ${item.qty}, lokasi ${product.location?.name ?? '-'} → ${item.rack}`);
+      lines.push(`• ${product.name}: ${item.qty === null ? '' : `stok ${product.stock} → ${item.qty}, `}lokasi ${product.location?.name ?? '-'} → ${item.rack}`);
     } else if (item.sellPrice === null) {
       errors.push(`${item.name} — barang baru, harga jualnya belum ditulis.`);
     } else {
       plans.push({ type: 'create', name: item.name, qty: item.qty, rack: item.rack, costPrice: item.costPrice ?? 0, sellPrice: item.sellPrice });
-      lines.push(`• ${item.name} (baru): stok ${item.qty}, jual ${idr.format(item.sellPrice)}, modal ${idr.format(item.costPrice ?? 0)}, lokasi ${item.rack}`);
+      lines.push(`• ${item.name} (baru): ${item.qty === null ? '' : `stok ${item.qty}, `}jual ${idr.format(item.sellPrice)}, modal ${idr.format(item.costPrice ?? 0)}, lokasi ${item.rack}`);
     }
   }
   if (errors.length) {
@@ -80,14 +81,14 @@ async function apply(tx: Prisma.TransactionClient, plans: Plan[], ownerId: numbe
     if (locationId === undefined) racks.set(plan.rack, locationId = (await findOrCreateRack(tx, plan.rack)).id);
     if (plan.type === 'create') {
       if (existing.has(squash(plan.name))) throw new Stale(plan.name);
-      const row = await tx.product.create({ data: { name: plan.name, categoryId: await category(plan.name), locationId, costPrice: BigInt(plan.costPrice), sellPrice: BigInt(plan.sellPrice), stock: plan.qty, minStock: 1 }, select: { id: true } });
-      if (plan.qty > 0) await tx.inventoryMovement.create({ data: { productId: row.id, type: 'IN', qty: plan.qty, costAtTime: BigInt(plan.costPrice), note, userId: null } });
+      const row = await tx.product.create({ data: { name: plan.name, categoryId: await category(plan.name), locationId, costPrice: BigInt(plan.costPrice), sellPrice: BigInt(plan.sellPrice), stock: plan.qty ?? 0, minStock: 1 }, select: { id: true } });
+      if (plan.qty !== null && plan.qty > 0) await tx.inventoryMovement.create({ data: { productId: row.id, type: 'IN', qty: plan.qty, costAtTime: BigInt(plan.costPrice), note, userId: null } });
       continue;
     }
     const current = await tx.product.findUnique({ where: { id: plan.productId }, select: { costPrice: true } });
-    const changed = await tx.product.updateMany({ where: { id: plan.productId, stock: plan.expectedStock, locationId: plan.expectedLocationId }, data: { stock: plan.qty, locationId } });
+    const changed = await tx.product.updateMany({ where: { id: plan.productId, stock: plan.expectedStock, locationId: plan.expectedLocationId }, data: { ...(plan.qty === null ? {} : { stock: plan.qty }), locationId } });
     if (!current || changed.count !== 1) throw new Stale(plan.name);
-    const diff = plan.qty - plan.expectedStock;
+    const diff = plan.qty === null ? 0 : plan.qty - plan.expectedStock;
     if (diff !== 0) await tx.inventoryMovement.create({ data: { productId: plan.productId, type: 'ADJUST', qty: diff, costAtTime: current.costPrice, note, userId: null } });
   }
 }

@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { MAX_UPDATE_ATTEMPTS, allowedTelegramGroup, authorizedTelegramGroupSender, callbackBelongsToActor, duplicateUpdateDisposition, formatTelegramRupiah, parseTelegramCallback, parseTelegramCommand, telegramId } from './core';
@@ -452,7 +453,7 @@ async function sendReportDraft(chatId:bigint,actor:TelegramActor,sessionId:strin
  for(const line of unresolvedLines)stockRows.push('• '+line.label+' — '+line.quantity+' '+line.unit+(line.mappingStatus==='AMBIGUOUS'?' (pilih barangnya)':line.mappingStatus==='UNMATCHED'?' (tidak ditemukan)':' (menunggu owner)'));
  const grouped=new Map<number,typeof draft.inventoryLines>();for(const line of draft.inventoryLines??[])if(line.productId)grouped.set(line.productId,[...(grouped.get(line.productId)??[]),line]);
  let stockInsufficient=false;
- for(const [productId,lines] of grouped){const product=byId.get(productId);if(!product||!lines)continue;const quantity=lines.reduce((sum,line)=>sum+line.quantity,0);itemMoney+=product.sellPrice*BigInt(quantity);stockRows.push('• '+product.name+' — '+quantity+' pcs (stok jadi '+(product.stock-quantity)+')');if(quantity>product.stock)stockInsufficient=true;}
+ for(const [productId,lines] of grouped){const product=byId.get(productId);if(!product||!lines)continue;const quantity=lines.reduce((sum,line)=>sum+line.quantity,0);itemMoney+=product.sellPrice*BigInt(quantity);const counted=!isUncounted(product.name);stockRows.push('• '+product.name+' — '+quantity+' pcs'+(counted?' (stok jadi '+(product.stock-quantity)+')':''));if(counted&&quantity>product.stock)stockInsufficient=true;}
  const stockText=stockRows.length?'\n\n📦 BARANG TERJUAL:\n'+stockRows.join('\n')+(itemMoney>0n?'\nUang masuk dari barang (harga katalog): '+formatTelegramRupiah(itemMoney)+' — tidak perlu ditulis lagi.':'')+(draft.entries.some(entry=>entry.category==='sale')?'\n⚠️ Anda juga menulis penjualan dalam rupiah. Pastikan uang dari barang pcs di atas tidak ditulis dua kali.':''):'';
  const countByProduct=new Map((draft.closingStockCounts??[]).map(item=>[item.productId,item.actualQty]));
  const stockCountComplete=opening.payload.lines.every(line=>countByProduct.has(line.productId));
@@ -470,7 +471,7 @@ async function sendReportDraft(chatId:bigint,actor:TelegramActor,sessionId:strin
   choiceItems.forEach((item,position)=>{
    const number=position+1;
    textRows.push(number+'. “'+item.line.label+'” ('+item.line.quantity+' '+item.line.unit+')'+(item.line.mappingStatus==='UNMATCHED'?' — tidak ditemukan':''));
-   if(item.line.mappingStatus==='AMBIGUOUS'){for(const id of item.line.candidateProductIds.slice(0,5)){const product=candidateById.get(id);if(product)rows.push([{text:number+') '+product.name.slice(0,34)+' · stok '+product.stock,callback_data:inventoryCallback('select',draftId,String(item.index),String(id),session.revision)}]);}}
+   if(item.line.mappingStatus==='AMBIGUOUS'){for(const id of item.line.candidateProductIds.slice(0,5)){const product=candidateById.get(id);if(product)rows.push([{text:number+') '+product.name.slice(0,34)+(isUncounted(product.name)?'':' · stok '+product.stock),callback_data:inventoryCallback('select',draftId,String(item.index),String(id),session.revision)}]);}}
    else rows.push([{text:number+') Minta owner cek',callback_data:inventoryCallback('owner',draftId,String(item.index),'-',session.revision)}]);
   });
   const sent=await sendTelegramMessage(chatId,'Pilih barang yang dimaksud:\n'+textRows.join('\n'),{inline_keyboard:rows});
@@ -721,9 +722,10 @@ async function approveCorrectionTx(tx:Prisma.TransactionClient,correctionId:stri
    if(currentApplied===null||nextApplied===null)throw new Error('CORRECTION_COVERAGE_REVIEW');
    const stockDelta=correctionDelta(currentApplied,nextApplied);if(stockDelta===null)throw new Error('CORRECTION_STALE');
    if(autoLimit!==undefined&&BigInt(Math.abs(stockDelta))*product.sellPrice>autoLimit)throw new Error('CORRECTION_LIMIT');
-   if(stockDelta>0){const changed=await tx.product.updateMany({where:{id:product.id,stock:{gte:stockDelta}},data:{stock:{decrement:stockDelta}}});if(changed.count!==1)throw new Error('CORRECTION_STOCK_INSUFFICIENT');}
-   else if(stockDelta<0)await tx.product.update({where:{id:product.id},data:{stock:{increment:-stockDelta}}});
-   const movement=stockDelta===0?null:await tx.inventoryMovement.create({data:{productId:product.id,type:'TELEGRAM_SHIFT_RECAP_CORRECTION',qty:-stockDelta,costAtTime:product.costPrice,note:`Koreksi rekap ${correction.reportId}; alasan: ${correction.reason}`,userId:approver.userId,telegramIdentityId:approver.identityId},select:{id:true}});
+   const counted=!isUncounted(product.name);
+   if(counted&&stockDelta>0){const changed=await tx.product.updateMany({where:{id:product.id,stock:{gte:stockDelta}},data:{stock:{decrement:stockDelta}}});if(changed.count!==1)throw new Error('CORRECTION_STOCK_INSUFFICIENT');}
+   else if(counted&&stockDelta<0)await tx.product.update({where:{id:product.id},data:{stock:{increment:-stockDelta}}});
+   const movement=!counted||stockDelta===0?null:await tx.inventoryMovement.create({data:{productId:product.id,type:'TELEGRAM_SHIFT_RECAP_CORRECTION',qty:-stockDelta,costAtTime:product.costPrice,note:`Koreksi rekap ${correction.reportId}; alasan: ${correction.reason}`,userId:approver.userId,telegramIdentityId:approver.identityId},select:{id:true}});
    await tx.telegramReportCorrection.update({where:{id:correction.id},data:{status:'APPROVED',approvedById:approver.userId,approvedByTelegramIdentityId:approver.identityId,approvedAt:new Date(),deltaQty:delta,movementId:movement?.id??null}});
    return{status:'APPROVED',delta,stockDelta,productName:product.name};
 }
@@ -894,7 +896,7 @@ async function handleLateEntry(m:TelegramMessage,actor:TelegramActor,content:str
  if(applied.status==='DUPLICATE')return sendTelegramMessage(chatId,'Susulan ini sudah dicatat sebelumnya.');
  if(applied.status==='APPLIED'){
   const rupiah=(value:bigint)=>formatTelegramRupiah(value<0n?-value:value);
-  const itemText=applied.lines.map(line=>'• '+line.name+' — '+line.qty+' pcs (stok jadi '+line.stockAfter+')').join('\n');
+  const itemText=applied.lines.map(line=>'• '+line.name+' — '+line.qty+' pcs'+(isUncounted(line.name)?'':' (stok jadi '+line.stockAfter+')')).join('\n');
   const balanceText=applied.balanceDelta===0n?(applied.lines.length?'\n💰 Saldo tidak diubah (uang barang dianggap sudah terhitung di saldo akhir). Kalau belum, tulis: susulan penjualan <nominal>.':''):'\n💰 Saldo '+(applied.balanceDelta>0n?'bertambah ':'berkurang ')+rupiah(applied.balanceDelta)+(applied.balanceAfter!==null?' (sekarang '+formatTelegramRupiah(applied.balanceAfter)+')':'');
   try{await notifyOwnersText('➕ SUSULAN DICATAT\nKaryawan: '+actor.displayName+'\nRekap: '+report.id+(itemText?'\n'+itemText:'')+balanceText+'\nTulisan karyawan: '+content.slice(0,200));}catch{/* Info untuk owner hanya pelengkap. */}
   return sendTelegramMessage(chatId,'✅ Susulan dicatat'+(itemText?'\n'+itemText:'')+balanceText+'\nOwner sudah diberi tahu.');

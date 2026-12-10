@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import type { RecapInventoryLine } from './recap';
 
 export type PlanProduct = { id: number; name: string; stock: number; sellPrice: bigint };
@@ -26,7 +27,7 @@ export function planLateEntry(lines: RecapInventoryLine[], moneyDelta: bigint, p
     const product = byId.get(productId);
     if (!product) return { status: 'REFUSED', reason: 'barang tidak ditemukan di katalog' };
     if (!Number.isSafeInteger(group.qty) || group.qty <= 0) return { status: 'REFUSED', reason: 'jumlah barang tidak valid' };
-    if (group.qty > product.stock) return { status: 'REFUSED', reason: 'stok ' + product.name + ' tidak cukup (' + product.stock + ')' };
+    if (!isUncounted(product.name) && group.qty > product.stock) return { status: 'REFUSED', reason: 'stok ' + product.name + ' tidak cukup (' + product.stock + ')' };
     itemMoney += product.sellPrice * BigInt(group.qty);
     groups.push({ product, qty: group.qty, labels: group.labels, sources: group.sources });
   }

@@ -10,11 +10,11 @@ test('daftar per rak: harga bersama berlaku untuk semua rak', () => {
   const { items, errors } = parseRackList(text);
   assert.deepEqual(errors, []);
   assert.deepEqual(items.map(item => [item.rack, item.name, item.qty, item.costPrice, item.sellPrice]), [
-    ['A1', 'Silikon Vivo Y12', 4, 5000, 15000], ['A1', 'Silikon Oppo A57', 3, 5000, 15000], ['B2', 'Silikon Redmi 12C', 5, 5000, 15000]]);
+    ['A1', 'Silikon Vivo Y12', null, 5000, 15000], ['A1', 'Silikon Oppo A57', null, 5000, 15000], ['B2', 'Silikon Redmi 12C', null, 5000, 15000]]);
 });
 
 test('harga per rak tidak menular, dan baris salah dilaporkan', () => {
-  const { items, errors } = parseRackList('Rak A1\nSilikon A : 1\njual 15rb\nRak A2\nSilikon B : 2\njual 20.000\nRak A3\nSilikon C : 1\nSilikon D banyak\nsilikon c : 2');
+  const { items, errors } = parseRackList('Rak A1\nSilikon A : 1\njual 15rb\nRak A2\nSilikon B : 2\njual 20.000\nRak A3\nSilikon C : 1\nSilikon D 3 pcs\nsilikon c : 2');
   assert.deepEqual(items.map(item => item.sellPrice), [15000, 20000, null]);
   assert.equal(errors.length, 2);
 });
@@ -32,6 +32,15 @@ test('nama barang saja di grup dikenali sebagai pertanyaan', () => {
   const names = ['Silikon Vivo Y20', 'Silikon Vivo Y20 Hitam'];
   for (const text of ['Silikon Vivo y20', 'silikon vivo y20?', ' SILIKON VIVO Y20 ?']) assert.equal(namedProduct(text, names), 'Silikon Vivo Y20', text);
   for (const text of ['silikon vivo y20 2 pcs', 'silikon vivo', 'tadi silikon vivo y20 laku', 'Silikon Vivo Y20\nSilikon Vivo Y20 Hitam']) assert.equal(namedProduct(text, names), null, text);
+});
+
+test('silikon ditulis tanpa jumlah, barang lain tetap wajib jumlah', () => {
+  const text = 'Rak A1\nSilikon Vivo Y12\nSoftcase Oppo A57 : 9\nCharger Vivo : 2\njual 15rb';
+  assert.equal(isRackList('Rak A1\nSilikon Vivo Y12'), true);
+  const { items, errors } = parseRackList(text);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(items.map(item => [item.name, item.qty]), [['Silikon Vivo Y12', null], ['Softcase Oppo A57', null], ['Charger Vivo', 2]]);
+  assert.equal(parseRackList('Rak A1\nCharger Vivo\njual 15rb').errors.length, 1);
 });
 
 test('lokasi di keterangan foto', () => {

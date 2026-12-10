@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import { prisma } from '@/lib/prisma';
 import { computeCash } from '@/lib/automation';
 import { withTelegramOwnerUser } from '@/lib/auth';
@@ -246,7 +247,7 @@ function productDescription(product: CatalogProduct): string {
   return [
     '📦 ' + product.name + (product.sku ? ' · SKU ' + product.sku : ''),
     'Kategori: ' + product.category.name + (product.provider ? ' · ' + product.provider : '') + (product.validity ? ' · ' + product.validity : '') + (product.quota ? ' · kuota ' + product.quota : ''),
-    'Stok: ' + product.stock + ' unit' + (product.location?.name ? ' · Lokasi: ' + product.location.name : ''),
+    (isUncounted(product.name) ? (product.location?.name ? 'Lokasi: ' + product.location.name : 'Lokasi belum diisi') : 'Stok: ' + product.stock + ' unit' + (product.location?.name ? ' · Lokasi: ' + product.location.name : '')),
     'Harga jual: ' + formatIdr(product.sellPrice),
     'Harga modal: ' + formatIdr(product.costPrice),
     'Margin kotor/unit: ' + formatIdr(margin) + ' (' + marginPct + ')',
@@ -354,7 +355,7 @@ async function showInventoryValue(chatId: bigint) {
 async function showLowStock(chatId: bigint) {
   const catalog = await getCatalog();
   if (catalog.length > 3000) return sendTelegramMessage(chatId, 'Katalog terlalu besar untuk memeriksa stok menipis dengan aman.');
-  const items = catalog.filter(product => product.stock <= product.minStock).sort((a, b) => a.stock - b.stock);
+  const items = catalog.filter(product => product.stock <= product.minStock && !isUncounted(product.name)).sort((a, b) => a.stock - b.stock);
   return sendTelegramMessage(chatId, items.length
     ? `Barang menipis/habis (${items.length}):\n${items.slice(0, 25).map(product => `• ${product.name}: ${product.stock} (minimum ${product.minStock})${product.location?.name ? ` · ${product.location.name}` : ''}`).join('\n')}${items.length > 25 ? `\n…dan ${items.length - 25} barang lainnya.` : ''}`
     : 'Tidak ada barang yang mencapai batas stok minimum saat ini.');
@@ -381,7 +382,7 @@ async function showProductIntent(chatId: bigint, ownerId: number, intent: OwnerI
   if (intent.kind === 'low_stock') {
     const catalog = await getCatalog();
     if (catalog.length > 3000) return sendTelegramMessage(BigInt(ownerId), 'Katalog melebihi batas pemeriksaan stok minimum. Minta administrator meninjau laporan di Web App.');
-    const products = catalog.filter(product => product.stock <= product.minStock).sort((a, b) => a.stock - b.stock);
+    const products = catalog.filter(product => product.stock <= product.minStock && !isUncounted(product.name)).sort((a, b) => a.stock - b.stock);
     if (!products.length) return sendTelegramMessage(chatId, 'Tidak ada barang yang mencapai batas stok minimum saat ini.');
     return sendTelegramMessage(chatId, 'Barang dengan stok menipis/habis (' + products.length + '):\n' +
       products.slice(0, 25).map(product => '• ' + product.name.slice(0, 80) + ': ' + product.stock + ' (minimum ' + product.minStock + ')' +
@@ -1116,7 +1117,7 @@ async function renderOwnerActions(chatId: bigint, ownerId: number, rowId: string
     if (action.kind === 'request_clarification') { clarification ??= action.question; continue; }
     if (action.kind === 'get_business_report') { responses.push(await showBusinessReport(action.date, action.shift)); continue; }
     if (action.kind === 'get_low_stock') {
-      const lowStock = catalog.filter(product => product.stock <= product.minStock).sort((a, b) => a.stock - b.stock);
+      const lowStock = catalog.filter(product => product.stock <= product.minStock && !isUncounted(product.name)).sort((a, b) => a.stock - b.stock);
       responses.push(lowStock.length
         ? `Barang yang perlu dicek stoknya (${lowStock.length}):\n${lowStock.slice(0, 25).map(product => `• ${product.name}: ${product.stock} (minimum ${product.minStock})${product.location?.name ? ` · ${product.location.name}` : ''}`).join('\n')}${lowStock.length > 25 ? `\n…dan ${lowStock.length - 25} barang lain.` : ''}`
         : 'Tidak ada barang yang mencapai batas stok minimum saat ini.');
@@ -2082,7 +2083,7 @@ async function answerOwnerPhotoSearch(chatId: bigint, text: string): Promise<boo
   const line = (product: CatalogProduct) => `${product.name}\nHarga jual: ${formatIdr(product.sellPrice)}\nModal: ${formatIdr(product.costPrice)}\nStok: ${product.stock}`;
   const failed = await sendProductPhotos(chatId, shown.slice(0, 5), line);
   const others = [...failed, ...shown.slice(5), ...matches.filter(product => !photos.has(product.id))];
-  if (others.length) await sendTelegramMessage(chatId, 'Juga cocok:\n' + others.slice(0, 15).map(product => `• ${product.name} — ${formatIdr(product.sellPrice)} · stok ${product.stock}`).join('\n'));
+  if (others.length) await sendTelegramMessage(chatId, 'Juga cocok:\n' + others.slice(0, 15).map(product => `• ${product.name} — ${formatIdr(product.sellPrice)}${isUncounted(product.name) ? '' : ` · stok ${product.stock}`}`).join('\n'));
   return true;
 }
 
@@ -2213,15 +2214,15 @@ function isGroupReadAction(action: OwnerAgentAction): action is GroupReadAction 
 const GROUP_ASSISTANT_TTL = 7 * 24 * 60 * 60_000;
 function groupAssistantId(chatId: bigint, identityId: string) { return `group-assistant-${chatId}-${identityId}`; }
 function groupProductLine(product: CatalogProduct) {
-  return `• ${product.name}${product.sku ? ` · SKU ${product.sku}` : ''} · ${product.category.name}${product.provider ? ` · ${product.provider}` : ''}${product.validity ? ` · ${product.validity}` : ''}${product.quota ? ` · kuota ${product.quota}` : ''} · stok ${product.stock} unit · harga jual ${formatIdr(product.sellPrice)}${product.location?.name ? ` · ${product.location.name}` : ''}`;
+  return `• ${product.name}${product.sku ? ` · SKU ${product.sku}` : ''} · ${product.category.name}${product.provider ? ` · ${product.provider}` : ''}${product.validity ? ` · ${product.validity}` : ''}${product.quota ? ` · kuota ${product.quota}` : ''} ${isUncounted(product.name) ? '' : ` · stok ${product.stock} unit`} · harga jual ${formatIdr(product.sellPrice)}${product.location?.name ? ` · ${product.location.name}` : ''}`;
 }
 
 // Keterangan foto di grup: tanpa harga modal.
 function groupPhotoCaption(product: CatalogProduct) {
-  return `${product.name}${product.quota ? ` (kuota ${product.quota})` : ''}\nHarga: ${formatIdr(product.sellPrice)}\n${product.stock > 0 ? `Stok: ${product.stock}` : 'Stok HABIS'}${product.location?.name ? `\nLokasi: ${product.location.name}` : ''}`;
+  return `${product.name}${product.quota ? ` (kuota ${product.quota})` : ''}\nHarga: ${formatIdr(product.sellPrice)}${isUncounted(product.name) ? '' : product.stock > 0 ? `\nStok: ${product.stock}` : '\nStok HABIS'}${product.location?.name ? `\nLokasi: ${product.location.name}` : ''}`;
 }
 
-export const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)} · ${product.stock > 0 ? `stok ${product.stock}` : 'HABIS'}${product.location?.name ? ` · Lokasi: ${product.location.name}` : ''}`;
+export const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)} ${isUncounted(product.name) ? '' : product.stock > 0 ? ` · stok ${product.stock}` : ' · HABIS'}${product.location?.name ? ` · Lokasi: ${product.location.name}` : ''}`;
 
 // Kalimat pembuka + barang yang dimaksud. Foto dikirim untuk yang punya foto, sisanya sebagai teks.
 function itemAnswer(found: ItemQuestion, catalog: CatalogProduct[]): { intro: string; products: CatalogProduct[] } {
@@ -2230,7 +2231,7 @@ function itemAnswer(found: ItemQuestion, catalog: CatalogProduct[]): { intro: st
   const sure = pick(found.sure), maybe = pick(found.maybe), similar = pick(found.similar);
   if (sure.length) {
     const products = [...sure, ...maybe].slice(0, 5);
-    return { intro: sure.every(product => product.stock <= 0) ? 'Barangnya ada di katalog, tapi stoknya habis:' : sure.length === 1 && !maybe.length ? 'Ada, ini barangnya:' : 'Ada, ini pilihannya:', products };
+    return { intro: sure.every(product => product.stock <= 0 && !isUncounted(product.name)) ? 'Barangnya ada di katalog, tapi stoknya habis:' : sure.length === 1 && !maybe.length ? 'Ada, ini barangnya:' : 'Ada, ini pilihannya:', products };
   }
   if (maybe.length) return { intro: `Mungkin ini yang dimaksud${named}? Cek dulu ya:`, products: [...maybe, ...similar].slice(0, 5) };
   if (similar.length) return { intro: `Yang persis${named} belum ada. Yang mirip (tipe/ukurannya beda):`, products: similar };
@@ -2328,7 +2329,7 @@ export async function handleGroupAssistantMessage(input: { chatId: bigint; ident
       const evidence: string[] = [];
       for (const action of turn.actions.filter(isGroupReadAction)) {
         if (action.kind === 'get_low_stock') {
-          const low = catalog.filter(product => product.stock <= product.minStock).slice(0, 15);
+          const low = catalog.filter(product => product.stock <= product.minStock && !isUncounted(product.name)).slice(0, 15);
           evidence.push(low.length ? 'Barang yang perlu diperhatikan: ' + low.map(product => `${product.name}: ${product.stock} unit (batas ${product.minStock})`).join('; ')
             : 'Tidak ada barang yang berada pada atau di bawah batas stok minimum.');
           continue;

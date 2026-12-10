@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { shiftOpening } from '@/lib/automation';
@@ -73,16 +74,18 @@ export async function postTelegramInventory(tx: Prisma.TransactionClient, report
   for (const product of products) {
     const group = aggregated.get(product.id)!;
     const recorded = 0;
-    const plan = evaluateInventoryDeduction(group.quantity, recorded, product.stock, 'UNRECORDED_ONLY');
+    const counted = !isUncounted(product.name);
+    // Barang tanpa hitungan tetap tercatat terjual, tetapi stoknya tidak diperiksa atau dikurangi.
+    const plan = evaluateInventoryDeduction(group.quantity, recorded, counted ? product.stock : group.quantity, 'UNRECORDED_ONLY');
     const appliedQty = plan.appliedQty;
     if (plan.status === 'REVIEW' || appliedQty === null) throw new TelegramInventoryError('INVENTORY_COVERAGE', `Jumlah rekap ${product.name} lebih kecil dari penjualan Web App; minta tinjauan owner.`);
-    if (appliedQty > 0) {
+    if (counted && appliedQty > 0) {
       const updated = await tx.product.updateMany({ where: { id: product.id, stock: { gte: appliedQty } }, data: { stock: { decrement: appliedQty } } });
       if (updated.count !== 1) throw new TelegramInventoryError('INVENTORY_INSUFFICIENT', `Stok ${product.name} tidak cukup. Tidak ada perubahan stok dari laporan ini.`);
     }
     const lineId = group.lines.map(line => line.id).sort().join(',');
     let movementId: number | null = null;
-    if (appliedQty > 0) {
+    if (counted && appliedQty > 0) {
       const movement = await tx.inventoryMovement.create({ data: { productId: product.id, type: 'TELEGRAM_SHIFT_RECAP', qty: -appliedQty,
         costAtTime: product.costPrice, note: `Rekap Telegram ${reportId}; baris ${lineId}`, userId, telegramIdentityId }, select: { id: true } });
       movementId = movement.id;

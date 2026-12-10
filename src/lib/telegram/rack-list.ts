@@ -3,14 +3,26 @@
 //   Silikon Vivo Y12 : 4
 //   Silikon Oppo A57 : 3
 //   Modal 5rb, jual 15rb
+import { isUncounted } from '@/lib/services/uncounted';
 import { parseAmount } from './stock-list';
 
-export type RackItem = { name: string; qty: number; rack: string; costPrice: number | null; sellPrice: number | null };
+/** qty null: barang tanpa hitungan (silikon/casing), hanya letaknya yang dicatat. */
+export type RackItem = { name: string; qty: number | null; rack: string; costPrice: number | null; sellPrice: number | null };
 export type RackList = { items: RackItem[]; errors: string[] };
 
 // Kode rak seperti A1, B-4, atau angka saja ("Rak 2").
 const HEADER = /^(?:(?:isi|input|stok)\s+)?rak\s+([a-z]{0,2}\s?-?\s?\d{1,3})\s*:?$/i;
 const ITEM = /^(.+?)\s*[:=]\s*(\d{1,6})\s*(?:pcs|pc|unit|biji|buah)?$/i;
+const PRICE_LINE_START = /^(?:harga\s+)?(?:modal|beli|jual|harga)\b/i;
+
+/** "nama : jumlah", atau nama saja untuk silikon/casing. */
+function readItem(line: string): { name: string; qty: number | null } | null {
+  const counted = ITEM.exec(line);
+  const name = (counted?.[1] ?? line).replace(/\s+/g, ' ').trim();
+  // "Silikon X 3 pcs" tanpa titik dua ditolak, supaya jumlahnya tidak ikut jadi nama barang.
+  if (isUncounted(name) && !PRICE_LINE_START.test(name) && (counted || !/[:=]|\b(?:pcs|pc|unit|biji|buah)$/i.test(name))) return { name, qty: null };
+  return counted ? { name, qty: Number(counted[2]) } : null;
+}
 const PRICE_LINE = /^(?:harga\s+)?(?:modal|beli|jual|harga)\b/i;
 const MONEY = '((?:rp\\.?\\s*)?(?:\\d+(?:[.,]\\d+)?\\s*(?:rb|ribu|k|jt|juta)(?![a-z\\d])|\\d{1,3}(?:[.,]\\d{3})+|\\d+))';
 const COST = new RegExp('\\b(?:modal|beli)\\s*[:=]?\\s*' + MONEY, 'i');
@@ -21,7 +33,7 @@ const linesOf = (text: string) => text.split(/\r?\n/).map(line => line.trim()).f
 
 export function isRackList(text: string): boolean {
   const lines = linesOf(text);
-  return HEADER.test(lines[0] ?? '') && lines.slice(1).some(line => ITEM.test(line));
+  return HEADER.test(lines[0] ?? '') && lines.slice(1).some(line => readItem(line) !== null);
 }
 
 const rackCode = (value: string) => value.replace(/[\s-]+/g, '').toUpperCase();
@@ -50,7 +62,7 @@ function parsePrice(line: string): Price | null {
 
 /** Satu baris harga berlaku untuk raknya; bila hanya ada satu baris harga di seluruh pesan, berlaku untuk semua rak. */
 export function parseRackList(text: string): RackList {
-  const sections: Array<{ rack: string; items: Array<{ name: string; qty: number }>; price: Price | null }> = [];
+  const sections: Array<{ rack: string; items: Array<{ name: string; qty: number | null }>; price: Price | null }> = [];
   const errors: string[] = [], seen = new Set<string>();
   for (const raw of linesOf(text)) {
     const header = HEADER.exec(raw);
@@ -64,12 +76,12 @@ export function parseRackList(text: string): RackList {
       else section.price = price;
       continue;
     }
-    const item = ITEM.exec(line);
-    const name = item?.[1].replace(/\s+/g, ' ').trim() ?? '';
+    const item = readItem(line);
+    const name = item?.name ?? '';
     if (!section || !item || name.length > 100 || !/\p{L}/u.test(name)) { errors.push(`${raw} — tulis “nama barang : jumlah”.`); continue; }
     if (seen.has(squash(name))) { errors.push(`${name} — ditulis dua kali.`); continue; }
     seen.add(squash(name));
-    section.items.push({ name, qty: Number(item[2]) });
+    section.items.push({ name, qty: item.qty });
   }
   const prices = sections.flatMap(section => section.price ? [section.price] : []);
   const shared = prices.length === 1 ? prices[0] : null;

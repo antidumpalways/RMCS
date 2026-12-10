@@ -1,5 +1,6 @@
 // automation.ts - semua kalkulasi otomatis RCMS
 // Profit = Harga Jual - Modal (tidak pernah diinput manual)
+import { isUncounted } from '@/lib/services/uncounted';
 import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { endOfDay, startOfDay, startOfMonth, endOfMonth } from './utils';
@@ -83,7 +84,7 @@ export async function getLowStockProducts(db: Prisma.TransactionClient = prisma)
     select: { id: true, name: true, stock: true, minStock: true },
     orderBy: [{ stock: 'asc' }, { minStock: 'desc' }],
   });
-  return all.filter((p) => p.stock <= p.minStock);
+  return all.filter((p) => p.stock <= p.minStock && !isUncounted(p.name));
 }
 
 export type StockAlert = {

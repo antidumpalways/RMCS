@@ -1,3 +1,4 @@
+import { isUncounted } from '@/lib/services/uncounted';
 import { prisma } from '@/lib/prisma';
 import { combinedBalanceAt } from '@/lib/services/combined-balance';
 import { sendTelegramMessage } from '@/lib/telegram/client';
@@ -34,7 +35,7 @@ export async function buildOwnerDigest(now = new Date()): Promise<string> {
   let balance: bigint | null = null;
   try { balance = await combinedBalanceAt(now); } catch { balance = null; }
   const products = await prisma.product.findMany({ select: { name: true, stock: true, minStock: true } });
-  const lowStock = products.filter(product => product.stock <= product.minStock).sort((a, b) => a.stock - b.stock);
+  const lowStock = products.filter(product => product.stock <= product.minStock && !isUncounted(product.name)).sort((a, b) => a.stock - b.stock);
   return formatOwnerDigest({ dateLabel: dateKey, recap, sold, itemMoney, balance, lowStock, lateEntries });
 }
 
