@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePhotoCaption } from './photo-caption';
-import { isRackList, parseRackList } from './rack-list';
+import { isRackList, parseRackList, parseRackView } from './rack-list';
 
 test('daftar per rak: harga bersama berlaku untuk semua rak', () => {
   const text = 'Rak A1\nSilikon Vivo Y12 : 4\nSilikon Oppo A57: 3 pcs\n\nrak b-2:\nSilikon Redmi 12C = 5\nModal 5rb, jual 15rb';
@@ -20,6 +20,11 @@ test('harga per rak tidak menular, dan baris salah dilaporkan', () => {
 
 test('pesan lain tidak dianggap daftar rak', () => {
   for (const text of ['Rak HP : 5', 'Update stok\nSilikon A : 2', 'pindahkan Silikon A ke Rak A1', 'Rak A1']) assert.equal(isRackList(text), false, text);
+});
+
+test('"Rak A1" saja berarti melihat isi rak', () => {
+  for (const [text, rack] of [['Rak A1', 'A1'], ['RAK a-1:', 'A1'], ['stok rak B2', 'B2']]) assert.equal(parseRackView(text), rack, text);
+  for (const text of ['Rak HP', 'Rak A1\nSilikon A : 1', 'pindah ke Rak A1']) assert.equal(parseRackView(text), null, text);
 });
 
 test('lokasi di keterangan foto', () => {

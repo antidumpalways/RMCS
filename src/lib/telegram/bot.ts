@@ -16,8 +16,8 @@ import { applyMorningCount } from './morning-count';
 import { applyStockRaises } from './stock-raise';
 import { handleInjectCallback, handleInjectMessage, injectsSince, isInjectMessage } from './inject';
 import { handleOwnerPhoto, handleOwnerPhotoPick, isOwnerPhotoMessage } from './owner-photo';
-import { handleOwnerRackCallback, handleOwnerRackList } from './owner-rack';
-import { isRackList } from './rack-list';
+import { handleOwnerRackCallback, handleOwnerRackList, handleOwnerRackView } from './owner-rack';
+import { isRackList, parseRackView } from './rack-list';
 import { handleReceiptCallback, handleReceiptMessage, isReceiptMessage } from './stock-receipt';
 import { extractCountMessage } from './count-extract';
 import { authorizedOwnerPrivateChat } from './owner-intent';
@@ -1026,6 +1026,8 @@ async function processUpdate(u:TelegramUpdate){
     }
    }else if(m&&isOwnerPhotoMessage(m)){
     await handleOwnerPhoto(m,from.id);
+   }else if(m?.text&&parseRackView(m.text)){
+    try{await handleOwnerRackView(BigInt(chat.id),parseRackView(m.text)!);}catch{await sendTelegramMessage(chat.id,'Maaf, isi rak itu belum bisa saya baca. Coba kirim lagi.');}
    }else if(m?.text&&isRackList(m.text)){
     try{await handleOwnerRackList(BigInt(chat.id),m.text);}catch{await sendTelegramMessage(chat.id,'Maaf, daftar rak itu belum bisa saya proses. Belum ada yang disimpan; coba kirim lagi.');}
    }else if(m){

@@ -24,6 +24,15 @@ export function isRackList(text: string): boolean {
   return HEADER.test(lines[0] ?? '') && lines.slice(1).some(line => ITEM.test(line));
 }
 
+const rackCode = (value: string) => value.replace(/[\s-]+/g, '').toUpperCase();
+
+/** Pesan yang hanya berisi "Rak A1": permintaan melihat isi rak. */
+export function parseRackView(text: string): string | null {
+  const lines = linesOf(text);
+  const header = lines.length === 1 ? HEADER.exec(lines[0]) : null;
+  return header ? rackCode(header[1]) : null;
+}
+
 type Price = { costPrice: number | null; sellPrice: number | null };
 
 function parsePrice(line: string): Price | null {
@@ -45,7 +54,7 @@ export function parseRackList(text: string): RackList {
   const errors: string[] = [], seen = new Set<string>();
   for (const raw of linesOf(text)) {
     const header = HEADER.exec(raw);
-    if (header) { sections.push({ rack: header[1].replace(/[\s-]+/g, '').toUpperCase(), items: [], price: null }); continue; }
+    if (header) { sections.push({ rack: rackCode(header[1]), items: [], price: null }); continue; }
     const section = sections[sections.length - 1];
     const line = raw.replace(/^(?:[-•*]|\d{1,2}[.)])\s+/, '');
     if (section && PRICE_LINE.test(line)) {
