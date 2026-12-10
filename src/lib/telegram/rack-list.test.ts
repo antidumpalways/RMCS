@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { namedProduct } from './group-routing';
 import { parsePhotoCaption } from './photo-caption';
 import { isRackList, parseRackList, parseRackView } from './rack-list';
 
@@ -25,6 +26,12 @@ test('pesan lain tidak dianggap daftar rak', () => {
 test('"Rak A1" saja berarti melihat isi rak', () => {
   for (const [text, rack] of [['Rak A1', 'A1'], ['RAK a-1:', 'A1'], ['stok rak B2', 'B2']]) assert.equal(parseRackView(text), rack, text);
   for (const text of ['Rak HP', 'Rak A1\nSilikon A : 1', 'pindah ke Rak A1']) assert.equal(parseRackView(text), null, text);
+});
+
+test('nama barang saja di grup dikenali sebagai pertanyaan', () => {
+  const names = ['Silikon Vivo Y20', 'Silikon Vivo Y20 Hitam'];
+  for (const text of ['Silikon Vivo y20', 'silikon vivo y20?', ' SILIKON VIVO Y20 ?']) assert.equal(namedProduct(text, names), 'Silikon Vivo Y20', text);
+  for (const text of ['silikon vivo y20 2 pcs', 'silikon vivo', 'tadi silikon vivo y20 laku', 'Silikon Vivo Y20\nSilikon Vivo Y20 Hitam']) assert.equal(namedProduct(text, names), null, text);
 });
 
 test('lokasi di keterangan foto', () => {

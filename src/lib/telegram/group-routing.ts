@@ -108,3 +108,13 @@ export function quickCatalogQuery(text: string): string | null {
   if (words.length > 8) return null;
   return words.join(' ');
 }
+
+const squashName = (value: string) => value.toLocaleLowerCase('id-ID').replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Pesan yang isinya persis nama satu barang ("silikon vivo y20", boleh diakhiri "?"). Mengembalikan nama di katalog. */
+export function namedProduct(text: string, names: string[]): string | null {
+  const value = text.trim();
+  if (value.length < 4 || value.length > 80 || value.startsWith('/') || /\n/.test(value)) return null;
+  const asked = squashName(value);
+  return names.find(name => squashName(name) === asked) ?? null;
+}

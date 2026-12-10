@@ -2221,7 +2221,7 @@ function groupPhotoCaption(product: CatalogProduct) {
   return `${product.name}${product.quota ? ` (kuota ${product.quota})` : ''}\nHarga: ${formatIdr(product.sellPrice)}\n${product.stock > 0 ? `Stok: ${product.stock}` : 'Stok HABIS'}${product.location?.name ? `\nLokasi: ${product.location.name}` : ''}`;
 }
 
-const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)} · ${product.stock > 0 ? `stok ${product.stock}` : 'HABIS'}`;
+export const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)} · ${product.stock > 0 ? `stok ${product.stock}` : 'HABIS'}${product.location?.name ? ` · Lokasi: ${product.location.name}` : ''}`;
 
 // Kalimat pembuka + barang yang dimaksud. Foto dikirim untuk yang punya foto, sisanya sebagai teks.
 function itemAnswer(found: ItemQuestion, catalog: CatalogProduct[]): { intro: string; products: CatalogProduct[] } {

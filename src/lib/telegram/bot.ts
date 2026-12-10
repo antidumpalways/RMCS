@@ -21,7 +21,7 @@ import { isRackList, parseRackView } from './rack-list';
 import { handleReceiptCallback, handleReceiptMessage, isReceiptMessage } from './stock-receipt';
 import { extractCountMessage } from './count-extract';
 import { authorizedOwnerPrivateChat } from './owner-intent';
-import { isImplicitCatalogQuestion, lateEntryText, looksLikeCatalogQuestion, removeBotMention, splitRecapStart, stripRecapHeader } from './group-routing';
+import { isImplicitCatalogQuestion, lateEntryText, looksLikeCatalogQuestion, removeBotMention, splitRecapStart, stripRecapHeader,namedProduct } from './group-routing';
 import { isLikelySaleNote } from './item-line';
 import type { Prisma } from '@prisma/client';
 import { applyLateEntry } from '@/lib/services/telegram-late-entry';
@@ -1051,6 +1051,14 @@ async function processUpdate(u:TelegramUpdate){
  }
  let implicitAsk=false;
  if(m&&!assistantRequest&&!command&&startRequest===null&&lateEntry===null&&m.text&&isImplicitCatalogQuestion(m.text)){assistantRequest=true;implicitAsk=true;}
+ // Pesan berisi persis nama barang yang ada di rak ("silikon vivo y20") berarti menanyakan tempatnya.
+ let namedAsk:string|null=null;
+ if(m?.text&&!m.photo&&!m.document&&!assistantRequest&&!command&&startRequest===null&&lateEntry===null&&m.text.trim().length<=80){
+  const racked=await prisma.product.findMany({where:{locationId:{not:null}},select:{name:true}});
+  namedAsk=namedProduct(m.text,racked.map(product=>product.name));
+  // Dengan tanda tanya pasti bertanya; tanpa tanda tanya, catatan penjualan dan rekap didahulukan.
+  if(namedAsk&&m.text.trim().endsWith('?')){assistantRequest=true;implicitAsk=true;}
+ }
  // Ignore ordinary group chatter before creating Telegram identities or update rows.
  let aiIntent:ShiftIntent|null=null;
  // Barang masuk ("Barang masuk: axis 3 hari : 10") boleh kapan saja, termasuk saat rekap sedang diisi.
@@ -1071,9 +1079,10 @@ async function processUpdate(u:TelegramUpdate){
    if(m?.text&&!m.photo&&!m.document&&isCountMessage(m.text)){if(await decideCountMode(BigInt(chat.id),m.text)==='open')morningCount=true;else recapStart={shiftLabel:handoverLabels((await activeShiftOpening(BigInt(chat.id),''))?.payload.shiftLabel??null,countShiftLabel(m.text)).closing,rest:m.text.trim()};}
    else if(m?.text&&!m.photo&&!m.document&&looksLikeRecapContent(m.text)&&await activeSharedRecap(BigInt(chat.id)))sharedContent=true;
    else if(m?.text&&!m.photo&&!m.document&&isLikelySaleNote(m.text))recapStart={shiftLabel:null,rest:m.text.trim()};
+   else if(namedAsk){assistantRequest=true;implicitAsk=true;}
    // Bahasa bebas: AI hanya menilai niat pada pesan teks yang lolos penyaring kasar. Gagal/ragu = diam.
    else if(m&&!m.photo&&!m.document&&worthClassifying(m.text)){const found=await classifyShiftIntent(m.text!);if(found.intent!=='none'&&found.confidence==='high')aiIntent=found;}
-   if(!aiIntent&&!recapStart&&!sharedContent&&!morningCount)return false;
+   if(!aiIntent&&!recapStart&&!sharedContent&&!morningCount&&!assistantRequest)return false;
   }
  }
  const claim=await claimUpdate(id);if(claim==='PROCESSED')return true;if(claim==='BUSY')throw new TelegramUpdateBusy();
@@ -1093,7 +1102,7 @@ async function processUpdate(u:TelegramUpdate){
    if(m.photo||m.document){await openReport(chatId,actor,recapStart.shiftLabel);await handleTelegramPhoto(m,actor.identityId,id);}
    else await openReport(chatId,actor,recapStart.shiftLabel,body?{...m,text:body}:undefined,id);
   }
-  else if(m&&assistantRequest&&m.text){const text=stripBotMention(m.text);await handleGroupAssistantMessage({chatId:BigInt(chat.id),identityId:actor.identityId,text:text||'Tanya apa yang bisa saya bantu soal barang?',updateId:id.toString(),implicit:implicitAsk});}
+  else if(m&&assistantRequest&&m.text){const text=namedAsk?'cari '+namedAsk:stripBotMention(m.text);await handleGroupAssistantMessage({chatId:BigInt(chat.id),identityId:actor.identityId,text:text||'Tanya apa yang bisa saya bantu soal barang?',updateId:id.toString(),implicit:implicitAsk});}
   else if(m&&await recordShiftOpeningMessage(m,actor)){}
   else if(m&&(m.photo||m.document))await handleTelegramPhoto(m,actor.identityId,id);
   else if(m)await recordReportMessage(m,actor,id);
