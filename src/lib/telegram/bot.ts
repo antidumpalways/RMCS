@@ -1053,11 +1053,11 @@ async function processUpdate(u:TelegramUpdate){
  if(m&&!assistantRequest&&!command&&startRequest===null&&lateEntry===null&&m.text&&isImplicitCatalogQuestion(m.text)){assistantRequest=true;implicitAsk=true;}
  // Pesan berisi persis nama barang yang ada di rak ("silikon vivo y20") berarti menanyakan tempatnya.
  let namedAsk:string|null=null;
- if(m?.text&&!m.photo&&!m.document&&!assistantRequest&&!command&&startRequest===null&&lateEntry===null&&m.text.trim().length<=80){
+ if(m?.text&&!m.photo&&!m.document&&!command&&startRequest===null&&lateEntry===null&&m.text.trim().length<=120){
   const racked=await prisma.product.findMany({where:{locationId:{not:null}},select:{name:true}});
-  namedAsk=namedProduct(m.text,racked.map(product=>product.name));
+  namedAsk=namedProduct(stripBotMention(m.text),racked.map(product=>product.name));
   // Dengan tanda tanya pasti bertanya; tanpa tanda tanya, catatan penjualan dan rekap didahulukan.
-  if(namedAsk&&m.text.trim().endsWith('?')){assistantRequest=true;implicitAsk=true;}
+  if(namedAsk&&!assistantRequest&&m.text.trim().endsWith('?')){assistantRequest=true;implicitAsk=true;}
  }
  // Ignore ordinary group chatter before creating Telegram identities or update rows.
  let aiIntent:ShiftIntent|null=null;
