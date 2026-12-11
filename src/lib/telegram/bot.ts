@@ -307,6 +307,9 @@ async function calculateBalanceCheck(db:BalanceReader,shiftStart:Date,openingBal
  const sales=reportedTotal('sale',recorded.sales,'Penjualan')+itemSales,fees=reportedTotal('service_fee',recorded.serviceFees,'Biaya admin/jasa'),expenses=reportedTotal('expense',recorded.expenses,'Pengeluaran');
  // Report totals are treated as whole-shift totals. A total that includes Web App records replaces that category's ledger total; max() prevents duplicate addition.
  const extraIn=(draft.cashEvents??[]).filter(event=>event.kind==='in').reduce((sum,event)=>sum+BigInt(event.amount),0n),bonTotal=(draft.cashEvents??[]).filter(event=>event.kind==='bon').reduce((sum,event)=>sum+BigInt(event.amount),0n);
+ // Saldo awal yang tersimpan dalam ribuan (41595, seharusnya 41.595.000) dibetulkan di sini, kecuali penyesuaian sesudahnya sudah membetulkan.
+ const storedBase=openingBalance+recorded.adjustments;
+ if(actualBalance>=1_000_000n&&storedBase>0n&&storedBase<1_000_000n&&actualBalance>=storedBase*200n&&actualBalance<=storedBase*5000n)openingBalance+=storedBase*999n;
  const recordedDelta=sales+fees+recorded.debtPayments-expenses+recorded.adjustments+extraIn-bonTotal,gap=actualBalance-openingBalance-recordedDelta;
  // Laporan hitung stok tanpa baris Admin: sisa uang sesudah penjualan barang dan catatan lain adalah admin.
  const autoAdmin=!!draft.countNotes?.length&&!draft.entries.some(entry=>entry.category==='service_fee'),adminAuto=autoAdmin&&gap>0n?gap:0n;

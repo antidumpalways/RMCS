@@ -71,6 +71,9 @@ export function hasExplicitUnit(raw: string): boolean {
   return /(?:rb|ribu|k|jt|juta)\b/i.test(raw) || /^\D*\d{1,3}(?:[.,]\d{3})+\D*$/.test(raw.trim());
 }
 
+// Saldo toko selalu jutaan. Catatan di bawah Rp 1 juta berasal dari angka ribuan yang dulu tersimpan mentah.
+export const trueBalance = (stored: number) => stored > 0 && stored < 1_000_000 ? stored * 1000 : stored;
+
 export function interpretMoney(raw: string, kind: 'admin' | 'total' | 'expense', reference: number | null = null): CountMoney {
   const text = raw.trim();
   // "6 juta 500" = 6.500.000. Ekor satu-dua angka tanpa satuan ("6 juta 5") ambigu, jadi ditanyakan.
@@ -84,13 +87,15 @@ export function interpretMoney(raw: string, kind: 'admin' | 'total' | 'expense',
   const explicit = parseAmount(text);
   const hasUnit = /(?:rb|ribu|k|jt|juta)\b/i.test(text) || /^\D*\d{1,3}(?:[.,]\d{3})+\D*$/.test(text);
   if (explicit === null) return { raw: text, amount: null, assumedThousands: false };
-  if (hasUnit) return { raw: text, amount: explicit, assumedThousands: false };
+  // Total di bawah Rp 1 juta yang hanya bertitik ("41.985") tetap bisa berarti ribuan; satuan huruf (rb, jt) dipakai apa adanya.
+  if (hasUnit && (kind !== 'total' || /[a-z]/i.test(text.replace(/^rp/i, '')) || explicit >= 1_000_000)) return { raw: text, amount: explicit, assumedThousands: false };
   const thousands = explicit * 1000;
   if (kind === 'total') {
     if (explicit >= 1_000_000) return { raw: text, amount: explicit, assumedThousands: false };
     // Bila saldo awal diketahui, pilih tafsiran yang masuk akal terhadapnya (0,2x-5x).
     if (reference && reference > 0) {
-      const plausible = (value: number) => value >= reference * 0.2 && value <= reference * 5;
+      const expected = trueBalance(reference);
+      const plausible = (value: number) => value >= expected * 0.2 && value <= expected * 5;
       if (plausible(explicit)) return { raw: text, amount: explicit, assumedThousands: false };
       if (plausible(thousands)) return { raw: text, amount: thousands, assumedThousands: true };
       return { raw: text, amount: null, assumedThousands: false };

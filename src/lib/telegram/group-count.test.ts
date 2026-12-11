@@ -166,3 +166,10 @@ test('bentuk gabungan "6 juta 500" dibaca 6.500.000', () => {
   const message = parseCountMessage(['Update stok malam', 'Uang keluar: 6 juta 500', 'Uang keluar: 6 juta 500 belanja', 'Uang masuk: 2jt 30 voucher', 'Total: 36742'].join(NL), 36_000_000);
   assert.deepEqual(message?.events.map(event => [event.money.amount, event.note]), [[6_500_000, ''], [6_500_000, 'belanja'], [2_000_000, '30 voucher']]);
 });
+
+test('saldo yang terlanjur tersimpan dalam ribuan tidak membuat Total berikutnya dibaca mentah', () => {
+  for (const raw of ['41985', '41.985']) assert.equal(interpretMoney(raw, 'total', 41_595).amount, 41_985_000, raw);
+  for (const raw of ['41985', '41.985']) assert.equal(interpretMoney(raw, 'total', 41_595_000).amount, 41_985_000, raw);
+  assert.equal(interpretMoney('41.985.000', 'total', 41_595).amount, 41_985_000);
+  assert.equal(interpretMoney('41985rb', 'total', 41_595).amount, 41_985_000);
+});
