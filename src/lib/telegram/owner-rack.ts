@@ -1,8 +1,10 @@
 // Owner melihat, mengisi, dan mengganti isi rak (barang tanpa foto): draf dulu, disimpan setelah tombol ditekan.
+// Silikon/casing boleh ada di beberapa rak: menulisnya di rak lain MENAMBAH rak, tidak memindahkan.
+// Barang lain tetap satu rak: menulisnya di rak lain memindahkan.
 import { isUncounted } from '@/lib/services/uncounted';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { findOrCreateRack, findRack, rackNames } from '@/lib/services/rack';
+import { addRack, extraRacks, findOrCreateRack, findRack, rackLabel, rackNames, removeRack } from '@/lib/services/rack';
 import { answerTelegramCallback, sendTelegramLongMessage, sendTelegramMessage } from './client';
 import { ACCESSORY } from './photo-caption';
 import { parseRackList } from './rack-list';
@@ -14,7 +16,7 @@ const squash = (value: string) => value.toLocaleLowerCase('id-ID').replace(/[^\p
 
 type Plan =
   | { type: 'create'; name: string; qty: number | null; rack: string; costPrice: number; sellPrice: number }
-  | { type: 'update'; productId: number; name: string; qty: number | null; rack: string; expectedStock: number; expectedLocationId: number | null };
+  | { type: 'update'; mode?: 'move' | 'add'; productId: number; name: string; qty: number | null; rack: string; expectedStock: number; expectedLocationId: number | null };
 
 /** Barang yang sekarang ada di rak itu tetapi tidak ditulis di daftar baru. */
 type Leftover = { productId: number; name: string; locationId: number; rack: string };
@@ -23,22 +25,42 @@ class Stale extends Error {}
 
 export async function handleOwnerRackView(chatId: bigint, rack: string) {
   const location = await findRack(prisma, rack);
-  const products = location ? await prisma.product.findMany({ where: { locationId: location.id }, select: { name: true, stock: true }, orderBy: { name: 'asc' } }) : [];
-  if (!products.length) return sendTelegramMessage(chatId, `Rak ${rack} belum ada isinya. Untuk mengisi, kirim:\n\nRak ${rack}\nnama barang : jumlah\njual 15rb`);
+  let products: Array<{ name: string; stock: number }> = [];
+  if (location) {
+    try {
+      products = await prisma.product.findMany({ where: { OR: [{ locationId: location.id }, { racks: { some: { locationId: location.id } } }] }, select: { name: true, stock: true }, orderBy: { name: 'asc' } });
+    } catch {
+      products = await prisma.product.findMany({ where: { locationId: location.id }, select: { name: true, stock: true }, orderBy: { name: 'asc' } });
+    }
+  }
+  if (!products.length) return sendTelegramMessage(chatId, `Rak ${rack} belum ada isinya. Untuk mengisi, kirim:\n\nRak ${rack}\nnama barang\njual 15rb`);
   await sendTelegramLongMessage(chatId, `Rak ${rack}\n${products.map(product => isUncounted(product.name) ? product.name : `${product.name} : ${product.stock}`).join('\n')}`);
   return sendTelegramMessage(chatId, 'Untuk mengubah isinya: salin daftar di atas, edit, lalu kirim lagi.');
 }
 
 export async function handleOwnerRackList(chatId: bigint, text: string) {
   const { items, errors } = parseRackList(text);
-  const products = await prisma.product.findMany({ select: { id: true, name: true, stock: true, locationId: true, location: { select: { name: true } } } });
+  const products = await prisma.product.findMany({ select: { id: true, name: true, stock: true, locationId: true, location: { select: { id: true, name: true } } } });
+  const extra = await extraRacks(prisma, products.filter(product => isUncounted(product.name)).map(product => product.id));
+  const racksOf = (product: (typeof products)[number]) => {
+    const all = new Map<number, string>();
+    if (product.location) all.set(product.location.id, product.location.name);
+    for (const rack of extra.get(product.id) ?? []) all.set(rack.id, rack.name);
+    return all;
+  };
+  const rackIds = new Map<string, number | null>();
+  const rackId = async (rack: string) => { if (!rackIds.has(rack)) rackIds.set(rack, (await findRack(prisma, rack))?.id ?? null); return rackIds.get(rack)!; };
   const plans: Plan[] = [], lines: string[] = [];
   for (const item of items) {
     const found = products.filter(product => squash(product.name) === squash(item.name));
     if (found.length > 1) { errors.push(`${item.name} — ada ${found.length} barang bernama sama di katalog.`); continue; }
     const product = found[0];
-    if (product) {
-      plans.push({ type: 'update', productId: product.id, name: product.name, qty: item.qty, rack: item.rack, expectedStock: product.stock, expectedLocationId: product.locationId });
+    if (product && isUncounted(product.name)) {
+      const here = racksOf(product), id = await rackId(item.rack);
+      plans.push({ type: 'update', mode: 'add', productId: product.id, name: product.name, qty: null, rack: item.rack, expectedStock: product.stock, expectedLocationId: product.locationId });
+      lines.push(id !== null && here.has(id) ? `• ${product.name}: sudah di rak ${item.rack}` : `• ${product.name}: tambah rak ${item.rack}${here.size ? ` (sekarang: ${rackLabel(null, [...here].map(([rid, name]) => ({ id: rid, name })))})` : ''}`);
+    } else if (product) {
+      plans.push({ type: 'update', mode: 'move', productId: product.id, name: product.name, qty: item.qty, rack: item.rack, expectedStock: product.stock, expectedLocationId: product.locationId });
       lines.push(`• ${product.name}: ${item.qty === null ? '' : `stok ${product.stock} → ${item.qty}, `}lokasi ${product.location?.name ?? '-'} → ${item.rack}`);
     } else if (item.sellPrice === null) {
       errors.push(`${item.name} — barang baru, harga jualnya belum ditulis.`);
@@ -53,15 +75,15 @@ export async function handleOwnerRackList(chatId: bigint, text: string) {
   const listed = new Set(plans.flatMap(plan => plan.type === 'update' ? [plan.productId] : []));
   const leftovers: Leftover[] = [];
   for (const rack of new Set(plans.map(plan => plan.rack))) {
-    const location = await findRack(prisma, rack);
-    if (!location) continue;
+    const id = await rackId(rack);
+    if (id === null) continue;
     for (const product of products) {
-      if (product.locationId === location.id && !listed.has(product.id)) leftovers.push({ productId: product.id, name: product.name, locationId: location.id, rack });
+      if (racksOf(product).has(id) && !listed.has(product.id)) leftovers.push({ productId: product.id, name: product.name, locationId: id, rack });
     }
   }
   const draft = await prisma.telegramDraft.create({ data: { chatId, kind: KIND, status: 'PENDING', expiresAt: new Date(Date.now() + TTL),
     payload: { plans, leftovers } as unknown as Prisma.InputJsonValue }, select: { id: true } });
-  const notes = plans.some(plan => plan.type === 'update') ? '\n\nHarga barang yang sudah ada tidak diubah.' : '';
+  const notes = plans.some(plan => plan.type === 'update') ? '\n\nHarga barang yang sudah ada tidak diubah. Silikon yang sudah di rak lain tetap di sana (rak ini ditambahkan).' : '';
   const others = leftovers.length ? `\n\nSekarang juga ada di rak itu tetapi tidak kamu tulis (${leftovers.length}):\n${leftovers.map(item => `• ${item.name} (rak ${item.rack})`).join('\n')}` : '';
   await sendTelegramLongMessage(chatId, `Draf isi rak (${plans.length} barang):\n${lines.join('\n')}${others}${notes}`);
   return sendTelegramMessage(chatId, 'Simpan daftar di atas?', { inline_keyboard: [
@@ -82,9 +104,11 @@ async function apply(tx: Prisma.TransactionClient, plans: Plan[], ownerId: numbe
     if (plan.type === 'create') {
       if (existing.has(squash(plan.name))) throw new Stale(plan.name);
       const row = await tx.product.create({ data: { name: plan.name, categoryId: await category(plan.name), locationId, costPrice: BigInt(plan.costPrice), sellPrice: BigInt(plan.sellPrice), stock: plan.qty ?? 0, minStock: 1 }, select: { id: true } });
+      if (isUncounted(plan.name)) await tx.productRack.create({ data: { productId: row.id, locationId } });
       if (plan.qty !== null && plan.qty > 0) await tx.inventoryMovement.create({ data: { productId: row.id, type: 'IN', qty: plan.qty, costAtTime: BigInt(plan.costPrice), note, userId: null } });
       continue;
     }
+    if (plan.mode === 'add') { await addRack(tx, plan.productId, locationId); continue; }
     const current = await tx.product.findUnique({ where: { id: plan.productId }, select: { costPrice: true } });
     const changed = await tx.product.updateMany({ where: { id: plan.productId, stock: plan.expectedStock, locationId: plan.expectedLocationId }, data: { ...(plan.qty === null ? {} : { stock: plan.qty }), locationId } });
     if (!current || changed.count !== 1) throw new Stale(plan.name);
@@ -124,6 +148,9 @@ export async function handleOwnerRackCallback(callback: { id: string; data?: str
       // Keluar dari rak hanya mengosongkan lokasi; barang dan stoknya tetap ada.
       const out = action === 'swap' ? leftovers : [];
       for (const item of out) {
+        const product = await tx.product.findUnique({ where: { id: item.productId }, select: { name: true } });
+        if (!product) throw new Stale(item.name);
+        if (isUncounted(product.name)) { await removeRack(tx, item.productId, item.locationId); continue; }
         const moved = await tx.product.updateMany({ where: { id: item.productId, locationId: item.locationId }, data: { locationId: null } });
         if (moved.count !== 1) throw new Stale(item.name);
       }

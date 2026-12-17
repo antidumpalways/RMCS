@@ -1,4 +1,5 @@
 import { isUncounted } from '@/lib/services/uncounted';
+import { extraRacks, rackLabel } from '@/lib/services/rack';
 import { prisma } from '@/lib/prisma';
 import { computeCash } from '@/lib/automation';
 import { withTelegramOwnerUser } from '@/lib/auth';
@@ -195,7 +196,12 @@ export async function getCatalog(): Promise<CatalogProduct[]> {
         costPrice: true, sellPrice: true, locationId: true, category: { select: { name: true } }, location: { select: { name: true } } },
     });
     const quotas = await loadQuotas();
-    return rows.map(row => ({ ...row, quota: quotas.get(row.id) ?? null }));
+    // Silikon bisa ada di beberapa rak: nama lokasinya digabung ("A1, A2").
+    const extra = await extraRacks(prisma, rows.filter(row => isUncounted(row.name)).map(row => row.id));
+    return rows.map(row => {
+      const label = extra.has(row.id) ? rackLabel(row.locationId && row.location ? { id: row.locationId, name: row.location.name } : null, extra.get(row.id)) : null;
+      return { ...row, location: label ? { name: label } : row.location, quota: quotas.get(row.id) ?? null };
+    });
   } catch {
     logOwnerDiagnostic('product_catalog_lookup', 'database_error', startedAt);
     throw new OwnerAssistantDatabaseError('product_catalog_lookup');
@@ -1411,6 +1417,8 @@ async function confirmBatchOperation(callback: OwnerCallback, ownerId: number, d
           const location = await tx.location.findUnique({ where: { id: locationId } });
           if (!location || location.name !== operation.proposed.targetLocationName) throw new Error('OWNER_LOCATION_STALE');
           await tx.product.update({ where: { id: product.id }, data: { locationId } });
+          // Dipindahkan = satu rak saja: rak tambahan silikon dilepas.
+          await tx.productRack.deleteMany({ where: { productId: product.id } });
           await tx.inventoryMovement.create({ data: { productId: product.id, type: 'LOCATION_TRANSFER', qty: 0, costAtTime: product.costPrice,
             note: 'Lokasi Telegram owner ' + ownerId + ': ' + (operation.expected.locationName ?? 'belum ditentukan') + ' → ' + location.name, userId: null } });
         }
@@ -1536,6 +1544,8 @@ async function confirmOperation(callback: OwnerCallback, ownerId: number, draftI
         const location = await tx.location.findUnique({ where: { id: locationId } });
         if (!location || location.name !== operation.proposed.targetLocationName) throw new Error('OWNER_LOCATION_STALE');
         await tx.product.update({ where: { id: product.id }, data: { locationId } });
+          // Dipindahkan = satu rak saja: rak tambahan silikon dilepas.
+          await tx.productRack.deleteMany({ where: { productId: product.id } });
         await tx.inventoryMovement.create({ data: { productId: product.id, type: 'LOCATION_TRANSFER', qty: 0, costAtTime: product.costPrice,
           note: 'Lokasi Telegram owner ' + ownerId + ': ' + (operation.expected.locationName ?? 'belum ditentukan') + ' → ' + location.name, userId: null } });
       }
@@ -2222,7 +2232,7 @@ function groupPhotoCaption(product: CatalogProduct) {
   return `${product.name}${product.quota ? ` (kuota ${product.quota})` : ''}\nHarga: ${formatIdr(product.sellPrice)}${isUncounted(product.name) ? '' : product.stock > 0 ? `\nStok: ${product.stock}` : '\nStok HABIS'}${product.location?.name ? `\nLokasi: ${product.location.name}` : ''}`;
 }
 
-export const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)} ${isUncounted(product.name) ? '' : product.stock > 0 ? ` · stok ${product.stock}` : ' · HABIS'}${product.location?.name ? ` · Lokasi: ${product.location.name}` : ''}`;
+export const groupTextLine = (product: CatalogProduct) => `• ${product.name}${product.quota ? ` (kuota ${product.quota})` : ''} — ${formatIdr(product.sellPrice)}${isUncounted(product.name) ? '' : product.stock > 0 ? ` · stok ${product.stock}` : ' · HABIS'}${product.location?.name ? ` · Lokasi: ${product.location.name}` : ''}`;
 
 // Kalimat pembuka + barang yang dimaksud. Foto dikirim untuk yang punya foto, sisanya sebagai teks.
 function itemAnswer(found: ItemQuestion, catalog: CatalogProduct[]): { intro: string; products: CatalogProduct[] } {
